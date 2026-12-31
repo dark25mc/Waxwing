@@ -1,0 +1,2436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Waxwing — BLE Remote</title>
+<!-- Polyfills navigator.bluetooth for iOS Safari via the beacio Safari extension
+     (https://beacio.com/docs). No-op on Chrome/Edge, where native Web Bluetooth is used
+     unchanged — this app's own BLE code below needs no changes to work with it. -->
+<script src="https://beacio.com/beacio.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  /* Safari (particularly iOS) auto-boosts font size in narrow/scrollable text columns like
+     the console — this disables that heuristic globally so font-size always renders exactly
+     as set, rather than sometimes getting inflated unpredictably. */
+  html{
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  :root{
+    --chassis:#18160f;
+    --panel:#211e17;
+    --panel-raised:#2a2620;
+    --hairline:#3a352a;
+    --copper:#c17a3f;
+    --copper-dim:#8a5a34;
+    --amber:#e0a458;
+    --led-green:#8ec97e;
+    --led-red:#d16a5a;
+    --ink:#ece5d6;
+    --ink-dim:#a89f8c;
+    --ink-faint:#6f6858;
+    --font-display: 'Oswald', sans-serif;
+    --font-mono: 'IBM Plex Mono', monospace;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background: radial-gradient(ellipse at top, #262218 0%, var(--chassis) 60%);
+    color:var(--ink);
+    font-family:var(--font-mono);
+    min-height:100vh;
+    padding:28px 16px 60px;
+  }
+  .wrap{max-width:1020px;margin:0 auto;}
+
+  header{
+    display:flex;align-items:center;justify-content:space-between;
+    gap:16px;flex-wrap:wrap;
+    padding:18px 22px;
+    background:linear-gradient(180deg,var(--panel-raised),var(--panel));
+    border:1px solid var(--hairline);
+    border-radius:6px;
+    margin-bottom:18px;
+    position:relative;
+    overflow:hidden;
+  }
+  header::before{
+    content:"";position:absolute;inset:0;
+    background:repeating-linear-gradient(100deg, rgba(255,255,255,0.015) 0px, rgba(255,255,255,0.015) 1px, transparent 1px, transparent 4px);
+    pointer-events:none;
+  }
+  .brand{display:flex;align-items:baseline;gap:12px;}
+  .brand h1{
+    font-family:var(--font-display);
+    font-weight:600;
+    letter-spacing:0.06em;
+    text-transform:uppercase;
+    font-size:26px;
+    margin:0;
+    color:var(--ink);
+  }
+  .brand .sub{
+    font-size:11px;letter-spacing:0.12em;text-transform:uppercase;
+    color:var(--copper);
+  }
+  .status-cluster{display:flex;align-items:center;gap:14px;}
+  .led{
+    width:10px;height:10px;border-radius:50%;
+    background:var(--led-red);
+    box-shadow:0 0 6px 1px rgba(209,106,90,0.6);
+    transition:background .3s, box-shadow .3s;
+  }
+  .led.on{background:var(--led-green);box-shadow:0 0 8px 2px rgba(142,201,126,0.75);}
+  .led.connecting{background:var(--amber);box-shadow:0 0 8px 2px rgba(224,164,88,0.75);}
+  .status-text{font-size:12px;color:var(--ink-dim);letter-spacing:.04em;}
+  .status-text b{color:var(--ink);}
+
+  button{font-family:var(--font-mono);cursor:pointer;}
+  .btn{
+    background:linear-gradient(180deg,#3a3226,#2a251c);
+    border:1px solid var(--hairline);
+    color:var(--ink);
+    padding:9px 18px;
+    border-radius:4px;
+    font-size:12px;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+    transition:border-color .15s, color .15s;
+  }
+  .btn:hover:not(:disabled){border-color:var(--copper);color:var(--amber);}
+  .btn:disabled{opacity:0.35;cursor:not-allowed;}
+  .btn.primary{border-color:var(--copper-dim);}
+
+  .support-note{font-size:11px;color:var(--ink-faint);margin:-8px 0 18px;line-height:1.6;}
+  .support-note.warn{color:var(--led-red);}
+
+  /* Shown only when this page is embedded in a frame (e.g. the published
+     Muse wrapper). Safari/beacio cannot use Web Bluetooth inside a frame
+     that lacks bluetooth permission, so the user must first open this same
+     page at top level. Hidden entirely when already top-level. */
+  .frame-escape{
+    border:1px solid var(--copper);
+    background:linear-gradient(180deg,#33291a,var(--panel));
+    border-radius:6px;
+    padding:18px 20px;
+    margin-bottom:18px;
+  }
+  .frame-escape[hidden]{display:none;}
+  .frame-escape-title{
+    font-family:var(--font-display);
+    font-size:17px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;
+    color:var(--amber);margin:0 0 8px;
+  }
+  .frame-escape p{font-size:12.5px;line-height:1.65;color:var(--ink);margin:0 0 14px;}
+  .frame-escape-actions{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}
+  .frame-escape-btn{
+    display:inline-flex;align-items:center;justify-content:center;
+    min-height:50px;padding:12px 22px;
+    background:linear-gradient(180deg,#8a5a34,#6e4525);
+    border:1px solid var(--copper);
+    color:#fff7ea;text-decoration:none;
+    font-size:13px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;
+    border-radius:4px;
+  }
+  .frame-escape-btn:hover,.frame-escape-btn:focus-visible{border-color:var(--amber);color:#ffffff;}
+  .frame-escape-alt{font-size:12px;color:var(--amber);text-underline-offset:3px;}
+  .frame-escape-alt:hover{color:var(--ink);}
+  @media (max-width:560px){
+    .frame-escape{padding:16px;}
+    .frame-escape-btn{width:100%;}
+    .frame-escape-alt{margin:0 auto;}
+  }
+
+  .grid{
+    display:grid;
+    grid-template-columns:repeat(auto-fit, minmax(310px,1fr));
+    gap:16px;
+  }
+  fieldset{
+    border:1px solid var(--hairline);
+    background:var(--panel);
+    border-radius:6px;
+    padding:16px 18px 18px;
+    margin:0;
+  }
+  legend{
+    font-family:var(--font-display);
+    font-size:12px;
+    letter-spacing:.14em;
+    text-transform:uppercase;
+    color:var(--copper);
+    padding:0 8px;
+  }
+  .wide-box{margin-top:16px;}
+  .row{
+    padding:8px 0 9px;
+    border-bottom:1px solid rgba(255,255,255,0.03);
+  }
+  .row:last-child{border-bottom:none;}
+  .row.sub{
+    padding-left:18px;
+    border-left:2px solid rgba(255,255,255,0.06);
+    margin-left:2px;
+  }
+  .row.sub .row-head label{color:var(--ink-faint);}
+  .row-head{
+    display:flex;align-items:baseline;justify-content:space-between;
+    gap:10px;
+    margin-bottom:6px;
+  }
+  .row-head label{
+    font-size:11.5px;
+    color:var(--ink-dim);
+    letter-spacing:.02em;
+    min-width:0;
+  }
+  .row-head label a{color:inherit;text-decoration:none;border-bottom:1px dotted var(--ink-faint);white-space:normal;}
+  .row-head label a:hover{color:var(--amber);border-bottom-color:var(--amber);}
+  .row-head .val{
+    flex:0 0 auto;
+    text-align:right;
+    font-size:12px;
+    color:var(--amber);
+    white-space:nowrap;
+    padding-left:8px;
+  }
+  .row-control{display:flex;align-items:center;}
+  .row input[type="range"]{
+    width:100%;
+    -webkit-appearance:none;
+    height:3px;
+    background:var(--hairline);
+    border-radius:2px;
+    outline:none;
+  }
+  .row input[type="range"]::-webkit-slider-thumb{
+    -webkit-appearance:none;
+    width:14px;height:14px;border-radius:50%;
+    background:var(--copper);
+    border:2px solid #12100b;
+    cursor:pointer;
+    box-shadow:0 0 4px rgba(193,122,63,.6);
+  }
+  .row input[type="range"]:disabled::-webkit-slider-thumb{background:var(--ink-faint);box-shadow:none;}
+  .row input[type="range"]::-moz-range-thumb{
+    width:14px;height:14px;border-radius:50%;
+    background:var(--copper);border:2px solid #12100b;cursor:pointer;
+  }
+  select{
+    width:100%;
+    background:var(--panel-raised);
+    border:1px solid var(--hairline);
+    color:var(--ink);
+    font-family:var(--font-mono);
+    font-size:12px;
+    padding:6px 8px;
+    border-radius:3px;
+  }
+  select:disabled{opacity:.4;}
+  select.changed{
+    border-color:var(--copper-dim);
+  }
+
+  .toggle{width:100%;display:flex;justify-content:flex-end;}
+  .toggle-text{font-size:11px;color:var(--amber);}
+  .switch{
+    position:relative;width:38px;height:20px;flex:0 0 38px;
+    background:var(--hairline);
+    border-radius:12px;
+    cursor:pointer;
+    transition:background .2s;
+  }
+  .switch.active{background:var(--copper-dim);}
+  .switch::after{
+    content:"";position:absolute;top:2px;left:2px;
+    width:16px;height:16px;border-radius:50%;
+    background:var(--ink-dim);
+    transition:transform .18s, background .18s;
+  }
+  .switch.active::after{transform:translateX(18px);background:var(--amber);}
+  .switch.disabled{opacity:.35;cursor:not-allowed;}
+
+  .meter-row{display:flex;gap:6px;align-items:center;padding:5px 0;}
+  .meter-row label{flex:0 0 74px;font-size:11px;color:var(--ink-dim);}
+  .bar{flex:1;height:8px;background:var(--panel-raised);border-radius:4px;overflow:hidden;border:1px solid var(--hairline);}
+  .bar > i{display:block;height:100%;background:linear-gradient(90deg,var(--led-green),var(--amber) 70%,var(--led-red));width:0%;transition:width .25s;}
+  .meter-row .num{flex:0 0 52px;text-align:right;font-size:11px;color:var(--ink);}
+
+  .infoline{display:flex;justify-content:space-between;font-size:11.5px;padding:4px 0;color:var(--ink-dim);border-bottom:1px solid rgba(255,255,255,.03);}
+  .infoline:last-child{border-bottom:none;}
+  .infoline b{color:var(--ink);font-weight:500;}
+  .az-cell{flex:0 0 56px;text-align:right;color:var(--ink);font-weight:500;}
+
+  #log{
+    background:#0f0d09;
+    border:1px solid var(--hairline);
+    border-radius:6px;
+    padding:12px 14px;
+    font-size:11px;
+    color:#7fae72;
+    max-height:150px;
+    overflow-y:auto;
+    overflow-x:hidden;
+    line-height:1.6;
+    overflow-wrap:break-word;
+    word-break:break-word;
+  }
+  #log .t{color:var(--ink-faint);}
+  #userNotes{
+    display:block;
+    width:100%;
+    min-height:120px;
+    flex:1;
+    background:var(--panel-raised);
+    border:1px solid var(--hairline);
+    border-radius:3px;
+    color:var(--ink);
+    font-family:var(--font-mono);
+    font-size:12px;
+    padding:8px 10px;
+    resize:vertical;
+    box-sizing:border-box;
+    margin:0;
+    vertical-align:top;
+  }
+  .notes-box{display:flex;flex-direction:column;}
+  .file-panel {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--hairline);
+  }
+  .file-panel-label {
+    font-size:11.5px; color:var(--ink-dim); display:block; margin-bottom:4px;
+  }
+  .file-ops {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .file-ops .btn {
+    width: 100%;
+  }
+  .file-hint {
+    margin-top: -2px;
+    margin-bottom: 2px;
+    font-size: 10.5px;
+    color: var(--ink-faint);
+    font-family: var(--font-mono);
+    min-height: 14px;
+  }
+  #loadDefaultBtn {
+    margin-bottom: 22px; /* matches the visual gap a .file-hint row adds between Save/Load */
+  }
+  /* Keep both connection buttons fully visible on narrow phones. */
+  @media (max-width:560px){
+    header{padding:16px;}
+    .status-cluster{flex-wrap:wrap;width:100%;max-width:100%;}
+    .status-text{flex:1 1 calc(100% - 24px);}
+    .status-cluster .btn{flex:1 1 0;}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- Frame escape: revealed by the script right below only when this page is
+       running inside a frame, where Web Bluetooth is blocked by permissions
+       policy. An empty href resolves to this page's own URL, so the main link
+       reopens this same page replacing the whole tab (target=_top); the other
+       is a new-tab fallback in case top navigation is restricted. -->
+  <div class="frame-escape" id="frameEscape" hidden>
+    <p class="frame-escape-title">Un passaggio in più per collegare il Waxwing</p>
+    <p>Questa pagina è aperta dentro una cornice di Muse, e Safari blocca il Bluetooth
+       nelle pagine incorniciate: è per questo che <b>CONNECT</b> dà errore.
+       Tocca il pulsante per aprire la stessa pagina direttamente in Safari:
+       lì beacio potrà usare il Bluetooth e <b>CONNECT</b> funzionerà.</p>
+    <div class="frame-escape-actions">
+      <a class="frame-escape-btn" id="frameEscapeTop" href="" target="_top">Apri direttamente in Safari</a>
+      <a class="frame-escape-alt" id="frameEscapeBlank" href="" target="_blank" rel="noopener">oppure aprila in una nuova scheda</a>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var framed = false;
+      try { framed = window.self !== window.top; } catch (e) { framed = true; }
+      window.__waxwingFramed = framed;
+      if (!framed) return;
+      document.getElementById('frameEscape').hidden = false;
+    })();
+  </script>
+
+  <header>
+    <div class="brand">
+      <h1>Waxwing</h1>
+      <span class="sub">BLE Remote</span>
+    </div>
+    <div class="status-cluster">
+      <div class="status-text" id="statusText"><b>Not connected</b></div>
+      <span class="led" id="led"></span>
+      <button class="btn primary" id="connectBtn">Connect</button>
+      <button class="btn" id="disconnectBtn" disabled>Disconnect</button>
+    </div>
+  </header>
+
+  <p class="support-note" id="supportNote"></p>
+
+  <div class="grid">
+
+    <fieldset>
+      <legend>Live Meters</legend>
+      <div class="infoline">Averages</div>
+      <div class="meter-row"><label>ADC L</label><div class="bar"><i id="bar-adcL"></i></div><span class="num" id="num-adcL">--</span></div>
+      <div class="meter-row"><label>ADC R</label><div class="bar"><i id="bar-adcR"></i></div><span class="num" id="num-adcR">--</span></div>
+      <div class="meter-row"><label>DAC L</label><div class="bar"><i id="bar-dacL"></i></div><span class="num" id="num-dacL">--</span></div>
+      <div class="meter-row"><label>DAC R</label><div class="bar"><i id="bar-dacR"></i></div><span class="num" id="num-dacR">--</span></div>
+      <div class="infoline">Peaks</div>
+      <div class="meter-row"><label>ADC L</label><div class="bar"><i id="bar-adcLp"></i></div><span class="num" id="num-adcLp">--</span></div>
+      <div class="meter-row"><label>ADC R</label><div class="bar"><i id="bar-adcRp"></i></div><span class="num" id="num-adcRp">--</span></div>
+      <div class="meter-row"><label>DAC L</label><div class="bar"><i id="bar-dacLp"></i></div><span class="num" id="num-dacLp">--</span></div>
+      <div class="meter-row"><label>DAC R</label><div class="bar"><i id="bar-dacRp"></i></div><span class="num" id="num-dacRp">--</span></div>
+      </fieldset>
+	
+    <fieldset><legend>Levels</legend>
+      <div id="grp-levels"></div>
+      <div class="infoline">ADC Clips <b id="adcClips">--</b></div>
+      <div class="infoline">DAC Clips <b id="dacClips">--</b></div>
+      <button class="btn" id="clearClipsBtn" style="margin-top:10px;">Clear Clips</button>
+    </fieldset>
+	
+    <fieldset><legend>Tone</legend><div id="grp-tone"></div></fieldset>
+	
+    <fieldset><legend>Phono EQ</legend><div id="grp-phonoeq"></div></fieldset>
+	
+    <fieldset><legend>Sound Shape</legend><div id="grp-shape"></div></fieldset>
+	
+    <fieldset><legend>Playback Setup</legend>
+	  <div id="grp-playback"></div>
+	  <div class="file-panel">
+        <div class="file-ops">
+          <button class="btn" id="loadDefaultBtn">Load Default</button>
+          <button class="btn" id="saveBtn">Save File</button>
+          <div class="file-hint" id="savedFileHint"></div>
+          <button class="btn" id="loadBtn">Load File</button>
+          <div class="file-hint" id="loadedFileHint"></div>
+        </div>
+      </div>
+	</fieldset>
+	
+    <fieldset><legend>Measurement</legend>
+	  <div id="grp-grade"></div>
+	  <div id="gradeReadouts">
+        <div class="infoline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Grade Score <b id="gradeScore">--</b></div>
+        <div class="infoline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Grade Time <b id="gradeTime">--</b></div>
+      </div>
+      <div class="row" id="rowLog">
+        <div class="row-head"><label>Log</label></div>
+        <div class="row-control"><select id="sLog"></select></div>
+      </div>
+      <div id="logExtras">
+        <div class="row sub" id="rowLogThreshold">
+          <div class="row-head"><label>Log Threshold</label></div>
+          <div class="row-control"><select id="sLogThreshold"></select></div>
+        </div>
+        <div class="infoline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Log Time <b id="logTime" style="cursor:pointer; border-bottom:1px dotted var(--ink-faint);" title="Click to set the logged hours on the device">--</b></div>
+      </div>
+	  <div id="grp-test"></div>
+	</fieldset>
+	
+    <fieldset>
+      <legend>Device Info</legend>
+      <div class="infoline">Serial Number <b id="serial">--</b></div>
+      <div class="infoline">Main FW Version <b id="mainFw">--</b></div>
+      <div class="infoline">Bootloader Version <b id="bootFw">--</b></div>
+      <div class="infoline">FW Image Slot <b id="fwSlot">--</b></div>
+      <div class="infoline">Bluetooth FW Version <b id="bleFw">--</b></div>
+      <div class="infoline">BLE FW Image Bank <b id="bleBank">--</b></div>
+
+      <div class="infoline">Packet Checksum <b id="checksum">--</b></div>
+      <div id="grp-deviceinfo"></div>
+    </fieldset>
+	
+	<fieldset class="notes-box"><legend>User Notes</legend>
+      <textarea id="userNotes" placeholder="Notes to yourself about this unit, cartridge, setup…"></textarea>
+    </fieldset>
+
+  </div>
+
+  <fieldset class="wide-box">
+    <legend>Console</legend>
+    <div id="log"></div>
+  </fieldset>
+
+</div>
+
+<script>
+const SERVICE_UUID = '4dddd48d-cf30-492e-850b-76d57dd76900';
+const TX_UUID      = '4dddd48d-cf30-492e-850b-76d57dd76901';
+const RX_UUID      = '4dddd48d-cf30-492e-850b-76d57dd76902';
+const MANUAL = 'https://parksaudiollc.com/waxwingmanual.html';
+
+// ============================================================================
+// CONTROL OPTION LISTS
+// ----------------------------------------------------------------------------
+// Each array below is the list of choices shown in one dropdown control. The
+// array's index position IS the raw value sent to (and read from) the device
+// over BLE — e.g. selecting index 5 in a dropdown sends that control's `fn`
+// with value 5. This is why the arrays are plain, densely-packed lists rather
+// than {label, value} objects: position encodes the wire value implicitly.
+//
+// A trailing " *" (or similar marker, e.g. "R *") on a label just marks that
+// option as the device's factory default — it's part of the display text
+// only, not something the code parses or treats specially at read time.
+//
+// TOGGLE_OPTIONS is "shared" — used by many
+// different controls rather than belonging to just one — so they're declared
+// first, up front, rather than slotted into the schema-order list below.
+// Every other array appears in the SAME order as the control that uses it
+// first appears in SCHEMA (further down this file), so reading top-to-bottom
+// here roughly matches reading top-to-bottom through the UI.
+// ============================================================================
+
+// Generic on/off pair. Reused by roughly a dozen different toggle-style
+// controls throughout SCHEMA (Bass Boost, DeRumble, Magic, PEQ, Bypass, Test
+// Suite, the three RPM tests, Azimuth, SineGen) — anywhere a control is a
+// simple binary switch rather than a range of values.
+const TOGGLE_OPTIONS = ['Off *','On'];
+
+// ---- fn:0 Volume ----
+// Note the duplicate 'Muted' entries at both ends of the list: index 0 and
+// the final index both read "Muted". This mirrors the device's own behavior
+// (its range wraps/duplicates at that end) rather than being a copy-paste
+// mistake — removing either would shift every other index's meaning.
+const VOLUME_OPTIONS = ['Muted','-53dB','-47dB','-43dB','-39dB','-35dB','-31dB','-29dB','-27dB','-25dB','-23dB',
+  '-21.5dB','-20dB','-18.5dB','-17dB','-15.5dB','-14dB','-13dB','-12dB','-11dB','-10dB','-9dB','-8dB','-7dB','-6dB',
+  '-5.2dB','-4.5dB','-3.7dB','-3dB','-2.2dB','-1.5dB','-0.7dB','-0dB *'];
+
+// ---- fn:1 Gain ----
+// A straightforward 1dB-per-step range, -4dB through +72dB.
+const GAIN_OPTIONS = [
+  '-4dB', '-3dB', '-2dB', '-1dB', '0dB', '1dB', '2dB', '3dB', '4dB', '5dB', 
+  '6dB', '7dB', '8dB', '9dB', '10dB', '11dB', '12dB', '13dB', '14dB', '15dB', 
+  '16dB', '17dB', '18dB', '19dB', '20dB', '21dB', '22dB', '23dB', '24dB', '25dB', 
+  '26dB', '27dB', '28dB', '29dB', '30dB', '31dB', '32dB', '33dB', '34dB', '35dB', 
+  '36dB', '37dB', '38dB *', '39dB', '40dB', '41dB', '42dB', '43dB', '44dB', '45dB', 
+  '46dB', '47dB', '48dB', '49dB', '50dB', '51dB', '52dB', '53dB', '54dB', '55dB', 
+  '56dB', '57dB', '58dB', '59dB', '60dB', '61dB', '62dB', '63dB', '64dB', '65dB', '66dB', '67dB', '68dB', '69dB', 
+  '70dB', '71dB', '72dB']; 
+
+// ---- fn:16 Balance ----
+// Symmetric around center (+00, index 15): 15 steps toward Left, 15 toward
+// Right. L/R labels intentionally zero-padded (L01…L15) so they sort/align
+// visually in the rendered dropdown.
+const BALANCE_OPTIONS=['L15','L14','L13','L12','L11','L10','L09','L08','L07','L06','L05','L04','L03','L02','L01','+00 *',
+'R01','R02','R03','R04','R05','R06','R07','R08','R09','R10','R11','R12','R13','R14','R15'];
+
+// ---- fn:30 Fine Balance ----
+// A finer-grained balance trim layered on top of the coarse BALANCE_OPTIONS
+// above — 0.1dB steps rather than whole L/R positions.
+const FINEBAL_OPTIONS = ['-4.0dB','-3.9dB','-3.8dB','-3.7dB','-3.6dB','-3.5dB','-3.4dB','-3.3dB',
+'-3.2dB','-3.1dB','-3.0dB','-2.9dB','-2.8dB','-2.7dB','-2.6dB','-2.5dB','-2.4dB','-2.3dB','-2.2dB',
+'-2.1dB','-2.0dB','-1.9dB','-1.8dB','-1.7dB','-1.6dB','-1.5dB','-1.4dB','-1.3dB','-1.2dB',
+'-1.1dB','-1.0dB','-0.9dB','-0.8dB','-0.7dB','-0.6dB','-0.5dB','-0.4dB','-0.3dB','-0.2dB',
+'-0.1dB','+0.0dB *','+0.1dB','+0.2dB','+0.3dB','+0.4dB','+0.5dB','+0.6dB','+0.7dB','+0.8dB',
+'+0.9dB','+1.0dB','+1.1dB','+1.2dB','+1.3dB','+1.4dB','+1.5dB','+1.6dB','+1.7dB','+1.8dB',
+'+1.9dB','+2.0dB','+2.1dB','+2.2dB','+2.3dB','+2.4dB','+2.5dB','+2.6dB','+2.7dB','+2.8dB',
+'+2.9dB','+3.0dB','+3.1dB','+3.2dB','+3.3dB','+3.4dB','+3.5dB','+3.6dB','+3.7dB','+3.8dB',
+'+3.9dB','+4.0dB'];
+
+// ---- fn:2 Warmth, fn:3 Air, fn:4 Treble, fn:5 Bass ----
+// One shared ±6-step tone-shaping scale, reused identically by all four of
+// these controls (they differ only in which frequency band each affects on
+// the device itself — the UI-facing range is the same for all four).
+const TONE_OPTIONS = ['-6','-5','-4','-3','-2','-1','+0 *','+1','+2','+3','+4','+5','+6'];
+
+// ---- fn:19 EQ Curve ----
+// Selects which RIAA/playback-EQ curve the phono stage applies. "Custom"
+// (last entry) is what unlocks the Turnover / Bass Shelf / Treble Cut
+// sub-controls below it in SCHEMA (see the showIf on those three entries).
+const EQ_OPTIONS = ['Line In','Phono *','Teldec LP','London LP','AES LP','NAB LP','Columbia LP','CCIR 78','Columbia 78',
+  'Blm300 78','Eur500 78','Eur250 78','Custom'];
+
+// ---- fn:33 Turnover ---- (only shown when EQ Curve is "Custom")
+const TURNOVER_OPTIONS = ['000','150','200','250','300','350','400','450','500 *','630','800','1000'];
+
+// ---- fn:34 Bass Shelf ---- (only shown when EQ Curve is "Custom")
+const BASS_SHELF_OPTIONS = ['X', 'C', 'A', 'B', 'R *', 'N'];
+
+// ---- fn:35 Treble Cut ---- (only shown when EQ Curve is "Custom")
+const TREBLECUT_OPTIONS = ['-0','-3','-5','-5.5','-6','-7','-8','-9','-10','-10.5','-11','-12','-12.3','-12.7','-13.7 *','-14.6','-15','-16','-17','-18'];
+
+// ---- fn:15 Load ----
+// Cartridge loading impedance: 200Ω is the moving-coil setting, 47kΩ (the
+// default) is standard for moving-magnet cartridges.
+const LOAD_OPTIONS = ['200 Ω','47k Ω *'];
+
+// ---- fn:12 FX ----
+const FX_OPTIONS = ['Off *','Tube 2H','Tape 3H','Brown Noise','Pink Noise'];
+
+// ---- fn:7 Hi Filter ----
+// The ⚠️ marker is baked directly into the label text (shown verbatim in the
+// dropdown) rather than being something this code interprets — it's the
+// device vendor's own way of flagging settings outside the typical/safe
+// operating range for this control.
+const HI_FILTER_FREQS = ['20Hz⚠️','25Hz⚠️','30Hz⚠️','35Hz⚠️','40Hz⚠️','45Hz⚠️','50Hz⚠️','70Hz⚠️','100Hz⚠️','200Hz⚠️',
+  '400Hz⚠️','700Hz⚠️','1kHz⚠️','2kHz','3kHz','4kHz','5kHz','6kHz','7kHz','8kHz','9kHz','10kHz','11kHz',
+  '12kHz','13kHz','15kHz','20kHz *','30kHz','48kHz'];
+
+// ---- fn:8 Lo Filter ----
+// Same ⚠️ labeling convention as Hi Filter above, just flagging the opposite
+// end of this control's range.
+const LO_FILTER_FREQS = ['5Hz','10Hz','15Hz','20Hz','25Hz *','30Hz','35Hz','40Hz','45Hz','50Hz','70Hz','100Hz','200Hz','400Hz','700Hz','1kHz',
+  '2kHz⚠️','5kHz⚠️','7kHz⚠️','8kHz⚠️','9kHz⚠️','10kHz⚠️','11kHz⚠️','12kHz⚠️','13kHz⚠️','15kHz⚠️','20kHz⚠️','30kHz⚠️','48kHz⚠️'];
+
+// ---- fn:36 PEQ Frequency ---- (only shown when PEQ is on)
+const PEQFREQ_OPTIONS = ['10Hz','20Hz','30Hz','40Hz','50Hz','60Hz','70Hz','80Hz','90Hz','100Hz',
+'120Hz','150Hz','180Hz','200Hz','240Hz','250Hz','300Hz','350Hz','400Hz','450Hz','500Hz','550Hz',
+'600Hz','650Hz','700Hz','750Hz','800Hz','850Hz','900Hz','950Hz','1000Hz','1250Hz','1500Hz',
+'1750Hz','2000Hz','2250Hz','2500Hz','2750Hz','3000Hz','3250Hz','3500Hz','3750Hz',
+'4000Hz','4250Hz','4500Hz','4750Hz','5000Hz','5500Hz','6000Hz','6500Hz','7000Hz','7500Hz','8000Hz','8500Hz',
+'9000Hz','9500Hz','10000 *','11000Hz','12000Hz','13000Hz','15000Hz','17000Hz','20000Hz','24000Hz'];
+
+// ---- fn:37 PEQ Gain ---- (only shown when PEQ is on)
+const PEQGAIN_OPTIONS = [
+'-40dB','-39dB','-38dB','-37dB','-36dB','-35dB','-34dB','-33dB','-32dB','-31dB','-30dB','-29dB','-28dB',
+'-27dB','-26dB','-25dB','-24dB','-23dB','-22dB','-21dB','-20dB','-19dB','-18dB','-17dB','-16dB','-15dB',
+'-14dB','-13dB','-12dB','-11dB','-10dB','-9dB','-8dB','-7dB','-6dB','-5dB','-4dB','-3dB','-2dB','-1dB',
+'+0dB','+1dB','+2dB','+3dB','+4dB *','+5dB','+6dB'];
+
+// ---- fn:38 PEQ Q Factor ---- (only shown when PEQ is on)
+// Standard filter-Q doubling sequence rather than a linear step, so the
+// slider "feels" even across a wide range of narrow-to-wide filter shapes.
+const PEQ_Q_OPTIONS = ['0.125', '0.25', '0.5', '1', '2 *', '4', '8', '16', '32', '64', '128'];
+
+// ---- fn:9 Mode ----
+const MODE_OPTIONS = ['Stereo *','Mono (Summed L+R)','Super Mono','Mono Left','Mono Right'];
+
+// ---- fn:17 Phase ----
+const PHASE_OPTIONS = ['Normal *','Invert','Mixed','Null'];
+
+// ---- fn:18 Output ----
+const OUTPUT_OPTIONS = ['Analog *','24/48 Digital','24/96 Digital'];
+
+// ---- fn:23 File / Preset ----
+// Not currently active in SCHEMA (see the commented-out entry below) — kept
+// here, fully defined, so re-enabling that control later is a one-line
+// change rather than reconstructing this list from scratch. Built from a
+// handful of named presets plus 21 generic numbered user-save slots.
+const FILE_OPTIONS = ['MM 38dB *','MC 56dB','PC 16dB','CD -4dB', ...Array.from({length:21}, (_,i)=>'User Save ' + (i+1))];
+
+// ---- fn:10 Grade ----
+// GRADE_OPTIONS controls the Grade *measurement process* (Off/Start/Unpause/Pause) — not
+// to be confused with GRADES, which is the lookup table for the
+// resulting letter-grade readout once a measurement is running.
+const GRADE_OPTIONS = ['Off *','Start','Unpause','Pause'];
+const GRADES = ['...', 'P  ', 'F-', 'F  ', 'F+', 'D-', 'D  ', 'D+', 'C-', 'C  ', 'C+', 'B-', 'B  ', 'B+', 'A-', 'A  ', 'A+'];
+
+// ---- Log Threshold sub-control (paired with fn:20 "Log") ----
+// fn:20 "Log" is bit-packed: bit0 = on/off, bits1-4 = a 16-level detection
+// threshold (per fileSlot_API_rev_2.xlsx / Waxwing_RX_Stream_Rev_4.xlsx).
+// Because it's bit-packed across two UI controls rather than one plain
+// dropdown, Log isn't part of SCHEMA at all — it's wired up by hand
+// elsewhere in this file. 
+const LOG_THRESHOLD_OPTIONS = ['0 (most sensitive)','1','2','3','4','5','6','7','8 *','9','10','11','12','13','14','15 (least sensitive)'];
+
+// ---- fn:31 SineGen Frequency ---- (only shown when SineGen is on)
+const SINE_OPTIONS = ['20Hz','30Hz','40Hz','50Hz','60Hz','70Hz','80Hz','90Hz','100Hz','120Hz','140Hz',
+'160Hz','180Hz','200Hz','220Hz','240Hz','260Hz','280Hz','300Hz','320Hz','340Hz','360Hz','380Hz','400Hz',
+'420Hz','440Hz','460Hz','480Hz','500Hz','550Hz','600Hz','650Hz','700Hz','750Hz','800Hz','850Hz','900Hz',
+'950Hz','1000Hz *','1100Hz','1200Hz','1300Hz','1400Hz','1500Hz','1600Hz','1700Hz','1800Hz','1900Hz',
+'2000Hz','2200Hz','2400Hz','2600Hz','2800Hz','3000Hz','3200Hz','3400Hz','3600Hz','3800Hz','4000Hz',
+'4400Hz','4800Hz','5200Hz','5600Hz','6000Hz','6400Hz','6800Hz','7200Hz','7600Hz','8000Hz','8500Hz',
+'9000Hz','9500Hz','10000Hz','10500Hz','11000Hz','11500Hz','12000Hz','12500Hz','13000Hz','13500Hz',
+'14000Hz','14500Hz','15000Hz','16000Hz','17000Hz','18000Hz','19000Hz','20000Hz'];
+
+// ---- fn:100 BLE TX Power (read from byte 90) ----
+// Not part of the fileSlot format at all (unlike almost everything else in SCHEMA) — it's
+// persisted separately: as its own top-level JSON key on Save, and as its own key in
+// localStorage session persistence. See exportFileSlot/loadFileSlot and
+// saveStateToStorage/loadDefaultsIntoUI for the non-fileslot handling this requires.
+const BLETXPOWER_OPTIONS = ['50% Power', '75% Power', '100% Power *'];
+
+// Small formatting helpers used when rendering some of the readouts above.
+function signed(n){ return (n > 0 ? '+' : '') + n; }         // e.g. 3 -> "+3", -3 -> "-3"
+function pair(lsb, msb){ return msb + lsb / 100; }            // reassembles a device LSB/MSB byte pair into one decimal value
+
+const SCHEMA = [
+  {fn:0,  name:'Volume',       group:'levels',  kind:'select', options:VOLUME_OPTIONS, anchor:'volume'},
+  {fn:1,  name:'Gain',         group:'levels',  kind:'select', options: GAIN_OPTIONS, anchor:'gain'},
+  {fn:16, name:'Balance',      group:'levels',  kind:'select', options: BALANCE_OPTIONS, anchor:'balance'},
+  {fn:30, name:'Fine Balance', group:'levels',  kind:'select', options: FINEBAL_OPTIONS, anchor:'finebalance'},
+  
+  {fn:2,  name:'Warmth',       group:'tone', kind:'select', options:TONE_OPTIONS, anchor:'warmth'},
+  {fn:3,  name:'Air',          group:'tone', kind:'select', options:TONE_OPTIONS, anchor:'air'},
+  {fn:4,  name:'Treble',       group:'tone', kind:'select', options:TONE_OPTIONS, anchor:'treble'},
+  {fn:5,  name:'Bass',         group:'tone', kind:'select', options:TONE_OPTIONS, anchor:'bass'},
+  {fn:6,  name:'Bass Boost',   group:'tone', kind:'select', options:TOGGLE_OPTIONS, anchor:'bassboost'},
+
+  {fn:19, name:'EQ Curve',    group:'phonoeq', kind:'select', options:EQ_OPTIONS, anchor:'eq'},
+  {fn:33, name:'Turnover',    group:'phonoeq', kind:'select', options:TURNOVER_OPTIONS, anchor:'eq', showIf:{fn:19, equals:12}},  
+  {fn:34, name:'Bass Shelf',  group:'phonoeq', kind:'select', options:BASS_SHELF_OPTIONS, anchor:'eq', showIf:{fn:19, equals:12}},
+  {fn:35, name:'Treble Cut',  group:'phonoeq', kind:'select', options:TREBLECUT_OPTIONS, anchor:'eq', showIf:{fn:19, equals:12}},
+  {fn:15, name:'Load',        group:'phonoeq', kind:'select', options:LOAD_OPTIONS, anchor:'load'},
+  {fn:13, name:'DeRumble',    group:'phonoeq', kind:'select', options:TOGGLE_OPTIONS, anchor:'derumble'},
+  {fn:11, name:'Magic',       group:'phonoeq', kind:'select', options:TOGGLE_OPTIONS, anchor:'magic'},
+  
+  {fn:12, name:'FX',          group:'shape', kind:'select', options:FX_OPTIONS, anchor:'fx'}, 
+  {fn:7,  name:'Hi Filter',   group:'shape', kind:'select', options:HI_FILTER_FREQS, anchor:'hi'},
+  {fn:8,  name:'Lo Filter',   group:'shape', kind:'select', options:LO_FILTER_FREQS, anchor:'lo'},
+  {fn:14, name:'PEQ',         group:'shape', kind:'select', options:TOGGLE_OPTIONS, anchor:'peq'},
+  {fn:36, name:'PEQ Frequency', group:'shape', kind:'select', options:PEQFREQ_OPTIONS, anchor:'peq', showIf:{fn:14, equals:1}},
+  {fn:37, name:'PEQ Gain',      group:'shape', kind:'select', options:PEQGAIN_OPTIONS, anchor:'peq', showIf:{fn:14, equals:1}},
+  {fn:38, name:'PEQ Q Factor',  group:'shape', kind:'select', options:PEQ_Q_OPTIONS, anchor:'peq', showIf:{fn:14, equals:1}},
+
+  {fn:9,  name:'Mode',    group:'playback', kind:'select', options:MODE_OPTIONS, anchor:'mode'},
+  {fn:17, name:'Phase',   group:'playback', kind:'select', options:PHASE_OPTIONS, anchor:'phase'},
+  {fn:18, name:'Output',  group:'playback', kind:'select', options:OUTPUT_OPTIONS, anchor:'output'},
+
+  //{fn:23, name:'File / Preset', group:'diag', kind:'select', options:FILE_OPTIONS},
+  
+  
+  {fn:10, name:'Grade',         group:'grade', kind:'select', options:GRADE_OPTIONS, anchor:'grade'},
+  {fn:21, name:'Bypass',        group:'test', kind:'select', options:TOGGLE_OPTIONS, anchor:'bypass'},
+  {fn:24, name:'Test Suite',        group:'test', kind:'select', options:TOGGLE_OPTIONS, anchor:'test'},
+  {fn:26, name:'RPM 33',  group:'test', kind:'select', options:TOGGLE_OPTIONS, anchor:'rpm'},
+  {fn:27, name:'RPM 45',  group:'test', kind:'select', options:TOGGLE_OPTIONS, anchor:'rpm'},
+  {fn:28, name:'RPM 78',  group:'test', kind:'select', options:TOGGLE_OPTIONS, anchor:'rpm'},
+  {fn:29, name:'Azimuth', group:'test', kind:'select', options:TOGGLE_OPTIONS, anchor:'azimuth'}, 
+  {fn:32, name:'SineGen',group:'test', kind:'select', options:TOGGLE_OPTIONS, anchor:'sinegen'},
+  {fn:31, name:'SineGen Frequency',  group:'test', kind:'select', options: SINE_OPTIONS, anchor:'sinegen', showIf:{fn:32, equals:1}},
+  {fn:100, name:'BLE TX Power', group:'deviceinfo', kind:'select', options:BLETXPOWER_OPTIONS, rxIndex:90},
+];
+
+const FILESLOT_INDEX_MAP = {
+  0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10,
+  11: 11, 12: 12, 13: 13, 14: 14, 15: 15, 16: 16, 17: 17, 18: 18, 19: 19,
+  21: 21, 23: 23, 24: 24, 26: 30, 27: 33, 28: 34, 29: 35, 30: 36, 31: 37, 32: 38
+};
+
+let device, server, txChar, rxChar;
+let writeQueue = Promise.resolve();
+let lastTxWriteAt = 0;
+const PENDING_TIMEOUT_MS = 1500;
+const pendingWrites = {};
+
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+
+function log(msg, style){
+  // textContent throughout: log messages can contain device-supplied strings
+  // (advertised BLE name, error text), which must never be parsed as HTML.
+  const line = document.createElement('div');
+  const stamp = document.createElement('span');
+  stamp.className = 't';
+  stamp.textContent = new Date().toLocaleTimeString();
+  line.appendChild(stamp);
+  const body = document.createElement('span');
+  if (style) body.style.cssText = style + ';white-space:pre-wrap;word-break:break-all;';
+  body.textContent = '  ' + msg;
+  line.appendChild(body);
+  logEl.appendChild(line);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// In-page equivalents of the browser's modal dialogs. The official page used
+// native dialogs; these keep the same messages and choices, but also work when
+// this personal copy is opened inside an embedded/sandboxed browser view.
+let pageDialogQueue = Promise.resolve();
+function showPageDialog({ message, inputValue = null, showCancel = false }) {
+  const run = () => new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;' +
+      'background:rgba(0,0,0,0.65);padding:16px;padding-bottom:max(16px,env(safe-area-inset-bottom,0px));';
+    const panel = document.createElement('div');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.style.cssText =
+      'background:var(--panel,#211e17);border:1px solid var(--hairline,#3a352a);border-radius:6px;' +
+      'padding:22px;max-width:420px;width:100%;color:var(--ink,#ece5d6);' +
+      'font-family:var(--font-mono,monospace);box-shadow:0 18px 50px rgba(0,0,0,0.45);';
+    const text = document.createElement('div');
+    text.textContent = message;
+    text.style.cssText = 'font-size:13px;line-height:1.6;margin-bottom:16px;white-space:pre-wrap;';
+    panel.appendChild(text);
+
+    let input = null;
+    if (inputValue !== null) {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.value = String(inputValue);
+      input.style.cssText =
+        'display:block;width:100%;min-height:44px;margin-bottom:16px;padding:9px 10px;' +
+        'background:var(--panel-raised,#2a2620);border:1px solid var(--hairline,#3a352a);' +
+        'border-radius:3px;color:var(--ink,#ece5d6);font-family:var(--font-mono,monospace);font-size:16px;';
+      panel.appendChild(input);
+    }
+
+    const buttons = document.createElement('div');
+    buttons.style.cssText = 'display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;';
+    const finish = value => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      overlay.remove();
+      resolve(value);
+    };
+    const makeButton = (label, value, primary = false) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn' + (primary ? ' primary' : '');
+      button.textContent = label;
+      button.style.minHeight = '44px';
+      button.style.minWidth = '88px';
+      button.addEventListener('click', () => finish(value));
+      return button;
+    };
+    const cancelValue = input ? null : false;
+    if (showCancel) buttons.appendChild(makeButton('Cancel', cancelValue));
+    const okButton = document.createElement('button');
+    okButton.type = 'button';
+    okButton.className = 'btn primary';
+    okButton.textContent = 'OK';
+    okButton.style.minHeight = '44px';
+    okButton.style.minWidth = '88px';
+    okButton.addEventListener('click', () => finish(input ? input.value : true));
+    buttons.appendChild(okButton);
+    panel.appendChild(buttons);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+
+    function onKeyDown(event) {
+      if (event.key === 'Escape' && showCancel) {
+        event.preventDefault();
+        finish(cancelValue);
+      } else if (event.key === 'Enter' && input) {
+        event.preventDefault();
+        finish(input.value);
+      }
+    }
+    document.addEventListener('keydown', onKeyDown, true);
+    if (input) {
+      input.focus();
+      input.select();
+    } else {
+      okButton.focus();
+    }
+  });
+  pageDialogQueue = pageDialogQueue.then(run, run);
+  return pageDialogQueue;
+}
+function showPageAlert(message) {
+  return showPageDialog({ message }).then(() => undefined);
+}
+function showPageConfirm(message) {
+  return showPageDialog({ message, showCancel: true });
+}
+function showPagePrompt(message, defaultValue = '') {
+  return showPageDialog({ message, inputValue: defaultValue, showCancel: true });
+}
+
+function makeLabel(meta){
+  if (meta.anchor) {
+    const a = document.createElement('a');
+    a.href = `${MANUAL}#${meta.anchor}`;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = meta.name;
+    return a;
+  }
+  return document.createTextNode(meta.name);
+}
+
+function makeRow(meta){
+  const row = document.createElement('div');
+  row.className = 'row' + (meta.showIf ? ' sub' : '');
+  row.id = 'row' + meta.fn;
+
+  const head = document.createElement('div');
+  head.className = 'row-head';
+  const label = document.createElement('label');
+  label.appendChild(makeLabel(meta));
+  head.appendChild(label);
+
+  const control = document.createElement('div');
+  control.className = 'row-control';
+
+  if (meta.kind === 'select') {
+    const sel = document.createElement('select');
+    sel.id = 's' + meta.fn; sel.disabled = false;
+    meta.options.forEach((text, i) => {
+      const opt = document.createElement('option');
+      opt.value = i; opt.textContent = text + (meta.suffix || '');
+      sel.appendChild(opt);
+    });
+    sel.addEventListener('change', () => {
+      sendCommand(meta.fn, parseInt(sel.value, 10));
+      applyVisibility();
+      saveStateToStorage();
+    });
+    control.appendChild(sel);
+  }
+
+  row.appendChild(head);
+  row.appendChild(control);
+  return row;
+}
+
+SCHEMA.forEach(meta => {
+  const container = $('grp-' + meta.group);
+  if (container) container.appendChild(makeRow(meta));
+});
+
+// Stereo Detect (SM) belongs right under Mode (fn:9) — only meaningful when Mode is set to
+// Super Mono (index 2), since that's the only mode where the device actually needs to tell
+// you whether the current material is genuinely stereo or not.
+{
+  const row9 = $('row9');
+  if (row9) {
+    const stereoRow = document.createElement('div');
+    stereoRow.id = 'stereoDetectRow';
+    stereoRow.className = 'infoline';
+    stereoRow.style.display = 'none';
+    stereoRow.innerHTML = 'Stereo Detect (SM) <b id="stereoDetect">--</b>';
+    row9.insertAdjacentElement('afterend', stereoRow);
+  }
+}
+
+// ---- fn:20 "Log" — bit-packed (bit0 on/off, bits1-4 threshold), doesn't fit the generic
+// single-value SCHEMA control pattern, so it's wired up by hand here instead. ----
+TOGGLE_OPTIONS.forEach((text, i) => {
+  const opt = document.createElement('option');
+  opt.value = i; opt.textContent = text;
+  $('sLog').appendChild(opt);
+});
+LOG_THRESHOLD_OPTIONS.forEach((text, i) => {
+  const opt = document.createElement('option');
+  opt.value = i; opt.textContent = text;
+  $('sLogThreshold').appendChild(opt);
+});
+
+function sendLogCommand(){
+  const onOff = parseInt($('sLog').value, 10) & 1;
+  const threshold = parseInt($('sLogThreshold').value, 10) & 0xF;
+  const packed = onOff | (threshold << 1);
+  sendCommand(20, packed);
+  applyVisibility();
+  saveStateToStorage();
+}
+$('sLog').addEventListener('change', sendLogCommand);
+$('sLogThreshold').addEventListener('change', sendLogCommand);
+
+// Click the Log Time value to set the device's accumulated hours directly, via the same
+// fn:94 [LSB, MSB] write used when loading a saved file's recorded time.
+$('logTime').addEventListener('click', async () => {
+  const currentHours = Math.floor(lastLogTotalSeconds / 3600);
+  const entered = await showPagePrompt('Set accumulated Log hours on the device (whole hours, 0–13000):', currentHours);
+  if (entered === null) { log('Log time edit cancelled.'); return; }
+
+  const hours = parseInt(entered, 10);
+  if (!Number.isInteger(hours) || String(hours) !== entered.trim() || hours < 0 || hours > 13000) {
+    log(`Invalid Log hours entered: "${entered}" — must be a whole number from 0 to 13000.`);
+    return;
+  }
+
+  const hourUnits = Math.min(65535, Math.round(hours * 5)); // 1 unit = 12 min = 0.2h, so hours ÷ 0.2 = hours × 5
+  const lsb = hourUnits & 0xFF;
+  const msb = (hourUnits >> 8) & 0xFF;
+  log(`Setting Log time to ${hours}h on the device via fn:94.`);
+  await sendCommand(94, lsb, msb);
+
+  // Optimistic local update — fn:94 writes the device's accumulated-hours counter, which
+  // isn't necessarily the same underlying counter the live 10ms-tick stream (bytes 66-69)
+  // reports back, so this may or may not later be overwritten by a real device packet.
+  lastLogTotalSeconds = hours * 3600;
+  $('logTime').textContent = formatLogTime(lastLogTotalSeconds);
+});
+
+const rpmRevealed = { 26: false, 27: false, 28: false }; // has this RPM ever been toggled on?
+let azimuthRevealed = false; // has Azimuth ever been toggled on?
+
+function applyVisibility(){
+  SCHEMA.forEach(meta => {
+    if (!meta.showIf) return;
+    const row = $('row' + meta.fn);
+    const depEl = $('s' + meta.showIf.fn);
+    if (!row || !depEl) return;
+    const depValue = parseInt(depEl.value, 10);
+    row.style.display = (depValue === meta.showIf.equals) ? '' : 'none';
+  });
+
+  // Stereo Detect only makes sense while Mode (fn:9) is set to Super Mono (index 2).
+  const stereoDetectRow = $('stereoDetectRow');
+  const modeEl = $('s9');
+  if (stereoDetectRow && modeEl) {
+    stereoDetectRow.style.display = (parseInt(modeEl.value, 10) === 2) ? '' : 'none';
+  }
+
+  // Collapse Log's sub-controls (threshold + time readout) whenever Log itself is off —
+  // the Log toggle row stays visible so it can still be turned back on.
+  const logOn = parseInt($('sLog').value, 10) === 1;
+  $('logExtras').style.display = logOn ? '' : 'none';
+
+  // Collapse the Grade readouts only when Grade is off AND nothing's ever been measured
+  // yet (still showing the default "--" placeholders). If Grade was run before and then
+  // turned off, the last real score/time stays visible rather than disappearing.
+  const gradeToggle = $('s10');
+  const gradeOn = gradeToggle && parseInt(gradeToggle.value, 10) === 1;
+  const gradeIsDefault = $('gradeScore').textContent.trim() === '--' && $('gradeTime').textContent.trim() === '--';
+  $('gradeReadouts').style.display = (!gradeOn && gradeIsDefault) ? 'none' : '';
+
+  // Master "Test" toggle (fn:24) gates the RPM/Azimuth/SineGen test functions and all
+  // their dependent labels. Rows 26/27/28/29/32 have no other visibility rule, so they're
+  // simply shown/hidden directly with Test. Row 31 (SineGen Frequency) already got its
+  // display decided by its own showIf above (based on SineGen's state) — Test only ever
+  // narrows that further (off always wins), never overrides it back on. Each RPM readout
+  // is shown only when Test is on AND that RPM has been revealed at least once — computed
+  // fresh here every time, rather than being permanently set by whatever last touched it.
+  const testToggle = $('s24');
+  const testOn = testToggle && parseInt(testToggle.value, 10) === 1;
+  [26, 27, 28, 29, 32].forEach(fn => {
+    const row = $('row' + fn);
+    if (row) row.style.display = testOn ? '' : 'none';
+  });
+  if (!testOn) {
+    const row31 = $('row31');
+    if (row31) row31.style.display = 'none';
+  }
+  [26, 27, 28].forEach(fn => {
+    const readout = $('rpmReadout' + fn);
+    if (readout) readout.style.display = (testOn && rpmRevealed[fn]) ? '' : 'none';
+  });
+  {
+    const azReadout = $('azimuthReadout');
+    if (azReadout) azReadout.style.display = (testOn && azimuthRevealed) ? '' : 'none';
+  }
+
+  updateChangedIndicators();
+}
+
+// Every "default" option is already marked with a trailing " *" in its label — reuse that
+// exact convention rather than tracking default indices separately. Any select currently
+// on a non-default option gets a lighter, amber-bordered look so it's obvious at a glance
+// which settings have actually been touched.
+function updateChangedIndicators(){
+  document.querySelectorAll('select').forEach(sel => {
+    if (!sel.options || sel.options.length === 0) return;
+    const selectedOpt = sel.options[sel.selectedIndex];
+    const isDefault = selectedOpt && selectedOpt.textContent.includes('*');
+    sel.classList.toggle('changed', !isDefault);
+  });
+}
+applyVisibility();
+
+// ---- Defaults shown on page load, before a device is connected ----
+const DEFAULT_FILESLOT = [32,42,6,6,6,6,0,26,4,0,0,0,0,0,0,1,15,0,0,1,16,0,0,0,0,0,
+  40,8,4,14,56,44,4,
+  1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+  "MM 38dB",0,0,0];
+
+// Persist the current control values across reloads (e.g. our own auto-reload after an
+// unexpected disconnect, or a plain manual refresh) so the UI doesn't snap back to the
+// hardcoded defaults every time — it reflects what was actually set last.
+const STORAGE_KEY = 'waxwing_last_state_v1';
+
+function saveStateToStorage(){
+  try {
+    const slot = new Array(63).fill(0);
+    for (const [slotIdx, fn] of Object.entries(FILESLOT_INDEX_MAP)) {
+      const el = $('s' + fn);
+      if (el) slot[slotIdx] = parseInt(el.value, 10) || 0;
+    }
+    // Test (fn:24) and its sub-functions (RPM 33/45/78, Azimuth, SineGen) should never come
+    // back on just because a tab was refreshed or reopened — force them off in what actually
+    // gets persisted, regardless of their live state right now. Only fn:24 is in
+    // FILESLOT_INDEX_MAP today; the others are listed too as an explicit safeguard in case
+    // that ever changes.
+    [24, 26, 27, 28, 29, 32].forEach(fn => {
+      const slotIdx = Object.keys(FILESLOT_INDEX_MAP).find(k => FILESLOT_INDEX_MAP[k] === fn);
+      if (slotIdx !== undefined) slot[slotIdx] = 0;
+    });
+
+    // BLE TX Power (fn:100, read from RX byte 90) isn't part of the fileslot array at all, so it's carried as a
+    // separate "extra" section alongside it, rather than needing its own storage key.
+    const extra = {};
+    const bleTxEl = $('s100');
+    if (bleTxEl) extra.bletxpower = parseInt(bleTxEl.value, 10) || 0;
+
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ slot, extra }));
+  } catch(e){ /* localStorage unavailable (private mode, etc.) — not fatal, just skip */ }
+}
+
+function loadSavedStateFromStorage(){
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    // Old shape (before "extra" existed): a bare array. New shape: {slot, extra}.
+    if (Array.isArray(parsed)) return { slot: parsed, extra: {} };
+    if (parsed && Array.isArray(parsed.slot)) return { slot: parsed.slot, extra: parsed.extra || {} };
+    return null;
+  } catch(e){ return null; }
+}
+
+function loadDefaultsIntoUI(slot, extra){
+  for (const [slotIdx, fn] of Object.entries(FILESLOT_INDEX_MAP)) {
+    const targetValue = slot[slotIdx];
+    if (targetValue === undefined) continue;
+    const el = $('s' + fn);
+    if (el) el.value = parseInt(targetValue, 10);
+  }
+  const bleTxEl = $('s100');
+  if (bleTxEl) {
+    const bleTxValue = (extra && extra.bletxpower !== undefined) ? parseInt(extra.bletxpower, 10) : 2;
+    bleTxEl.value = bleTxValue;
+  }
+  // Filename box intentionally starts blank — the user names a file only when saving.
+  applyVisibility();
+}
+
+const savedState = loadSavedStateFromStorage();
+if (savedState) {
+  loadDefaultsIntoUI(savedState.slot, savedState.extra);
+  log('Restored option values from your last session.');
+} else {
+  loadDefaultsIntoUI(DEFAULT_FILESLOT, {});
+}
+
+if (!navigator.bluetooth) {
+  $('supportNote').textContent = 'Web Bluetooth is not available in this browser. Use Chrome or Edge on desktop/Android, or Safari on iOS with the beacio extension installed and enabled (beacio.com).';
+  $('supportNote').classList.add('warn');
+  $('connectBtn').disabled = true;
+} else {
+  $('supportNote').innerHTML = 'Uses Web Bluetooth — works in Chrome/Edge on desktop or Android, and in Safari on iOS/iPadOS via the beacio extension. Control labels link to the <a href="' + MANUAL + '" target="_blank" rel="noopener" style="color:inherit;">Waxwing manual</a>.';
+}
+
+let isConnecting = false;
+let intentionalDisconnect = false;
+$('connectBtn').addEventListener('click', connect);
+$('disconnectBtn').addEventListener('click', async () => {
+  intentionalDisconnect = true;
+  if (device && device.gatt && device.gatt.connected) {
+    // Explicitly stop notifications BEFORE dropping the link. On Linux, BlueZ caches the
+    // characteristic's "Notifying" flag across disconnects; if we skip this, the next
+    // startNotifications() is treated as a no-op and the CCCD never gets re-written on
+    // the peripheral, so the RX stream silently never restarts until a page reload.
+    // Raced against a timeout so a misbehaving bridge (e.g. beacio) can't stall the disconnect.
+    try { if (rxChar) await withTimeout(rxChar.stopNotifications(), 1500); } catch(e){}
+    device.gatt.disconnect();
+  }
+});
+
+const delay = ms => new Promise(res => setTimeout(res, ms));
+const withTimeout = (p, ms) => Promise.race([p, delay(ms)]);
+const isLinux = !/Android/i.test(navigator.userAgent) && /Linux/i.test(navigator.userAgentData?.platform || navigator.userAgent);
+
+// Everything after "we have a device object" — reused by both a fresh connect() (after
+// requestDevice()) and attemptAutoReconnect() (reusing the same device, no picker at all).
+async function establishGattConnection(){
+  setConnecting();
+  log(`Connecting to ${device.name || 'device'}…`);
+  server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE_UUID);
+  // Sequential on purpose: a concurrent Promise.all() here was found to break beacio's
+  // iOS Safari bridge — TX would resolve fine but RX would come back "Characteristic not
+  // found," consistently. Chromium's native GATT stack handles concurrent lookups fine, but
+  // this costs it nothing meaningful while fixing real breakage on the beacio path.
+  txChar = await service.getCharacteristic(TX_UUID);
+  rxChar = await service.getCharacteristic(RX_UUID);
+
+  rxChar.addEventListener('characteristicvaluechanged', onNotify);
+  // Linux only: BlueZ may still believe this characteristic is notifying from a previous
+  // session (unexpected drop, sleep/wake, auto-reconnect reusing the same device object),
+  // in which case startNotifications() alone won't touch the CCCD. Cycling it forces a real
+  // re-subscribe. Deliberately gated so Safari/beacio and other stacks keep their proven path.
+  if (isLinux) {
+    try { await withTimeout(rxChar.stopNotifications(), 1500); } catch(e){}
+  }
+  await rxChar.startNotifications();
+
+  setConnected(true, device.name);
+  firstPacketLogged = false;
+  lastPacketTime = null;
+  await delay(1111);
+  if (isLinux) {
+    await delay(1111);
+    log('Linux detected. Adding extra Bluetooth negotiation delay.');	
+  }
+  log('Enabling live data stream…');
+  await sendCommand(99, 1);
+}
+
+async function connect(){
+  if (isConnecting) return;
+  isConnecting = true;
+  $('connectBtn').disabled = true;
+  await teardown();
+  await purgeStaleDevices();
+
+  try{
+    if (navigator.bluetooth.getAvailability) {
+      const avail = await navigator.bluetooth.getAvailability();
+      log(`[debug] adapter reports available: ${avail}`);
+    }
+    log('Requesting device…');
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_UUID] }] });
+    log(`[debug] chooser returned device: ${device.name || '(unnamed)'} id=${device.id}`);
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+
+    await establishGattConnection();
+  } catch(err){
+    // err.name distinguishes "chooser opened but had nothing to pick" (NotFoundError) from
+    // "chooser opened, device was picked, but the actual GATT connect failed" (other errors) —
+    // the first points at the OS/adapter level, the second at something after the pick.
+    log(`Error: ${err.name} — ${err.message}`);
+    if (window.__waxwingFramed && (err.name === 'SecurityError' || /permissions policy/i.test(err.message || ''))) {
+      log('Bluetooth bloccato perché la pagina è dentro una cornice: usa il pulsante «Apri direttamente in Safari» in alto, poi riprova CONNECT.');
+      const banner = $('frameEscape');
+      if (banner) banner.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    await teardown();
+    setConnected(false);
+  } finally {
+    isConnecting = false;
+    $('connectBtn').disabled = !!(device && device.gatt && device.gatt.connected);
+  }
+}
+
+async function teardown(){
+  if (rxChar) {
+    try { rxChar.removeEventListener('characteristicvaluechanged', onNotify); } catch(e){}
+    try { if (device && device.gatt && device.gatt.connected) await rxChar.stopNotifications(); } catch(e){}
+  }
+  if (device) try { device.removeEventListener('gattserverdisconnected', onDisconnected); } catch(e){}
+  if (device && device.gatt) {
+    // Always attempt this, even if .connected already reads false — after a system
+    // sleep/wake cycle that flag can be stale while Chromium's backend still holds
+    // a broken handle to the peripheral. Calling disconnect() unconditionally is
+    // harmless if there's nothing to release, but can clear a stuck session.
+    try { device.gatt.disconnect(); } catch(e){}
+  }
+  device = null; server = null; txChar = null; rxChar = null;
+}
+
+// Chrome remembers previously-granted devices independent of our own `device` variable.
+// Walk that list and force-disconnect anything still holding a handle before we scan again —
+// this catches "ghost" sessions our own teardown() couldn't see (e.g. from before a reload).
+async function purgeStaleDevices(){
+  // Not supported on default/stock Chrome or Edge (it's behind an experimental flag) — that's
+  // expected, not an error, so this quietly no-ops rather than logging anything about it.
+  if (!navigator.bluetooth.getDevices) return;
+  try {
+    const known = await navigator.bluetooth.getDevices();
+    log(`[debug] getDevices() returned ${known.length} known device(s).`);
+    for (const d of known) {
+      const before = d.gatt ? d.gatt.connected : 'no gatt';
+      log(`[debug]   ${d.name || '(unnamed)'} id=${d.id} connected(before)=${before}`);
+      if (d.gatt) { try { d.gatt.disconnect(); } catch(e){ log(`[debug]   disconnect() threw: ${e.message}`); } }
+      const after = d.gatt ? d.gatt.connected : 'no gatt';
+      log(`[debug]   ${d.name || '(unnamed)'} connected(after)=${after}`);
+    }
+  } catch(e){
+    log(`[debug] getDevices() threw: ${e.message}`);
+  }
+}
+
+function logObnoxious(msg){
+  const marker = '$'.repeat(50);
+  log(`${marker}\n${msg}\n${marker}`, 'color:#ff6b5c;font-weight:700');
+}
+
+async function attemptAutoReconnect(){
+  log('Attempting automatic reconnect (reusing existing device, no picker)…');
+  try {
+    await establishGattConnection();
+    log('Automatic reconnect succeeded.');
+  } catch(err){
+    log(`Automatic reconnect failed: ${err.name} — ${err.message}`);
+    logObnoxious('DISCONNECTED — auto-reconnect failed. Assuming the unit is off or out of range. Staying disconnected.');
+    await teardown();
+    setConnected(false);
+  }
+}
+
+function onDisconnected(){
+  const wasIntentional = intentionalDisconnect;
+  intentionalDisconnect = false;
+
+  const now = Date.now();
+  const sinceLastPacket = lastPacketTime === null ? 'unknown (no packet ever received)' : ((now - lastPacketTime) / 1000).toFixed(1) + 's';
+  const wasVisible = document.visibilityState === 'visible';
+
+  if (wasIntentional) {
+    setConnected(false);
+    teardown();
+    log('Disconnected.');
+    return;
+  }
+
+  // Wasn't us clicking Disconnect — log loudly so this is easy to spot when reviewing the
+  // console later, then try exactly one automatic reconnect using the device we already
+  // hold (no picker dialog, no user gesture needed) before giving up.
+  logObnoxious(`UNEXPECTED DISCONNECT at ${new Date(now).toLocaleTimeString()} — time since last packet: ${sinceLastPacket}, tab visible: ${wasVisible}`);
+  setConnected(false);
+  attemptAutoReconnect();
+}
+
+// macOS (and some other OSes) suspend Bluetooth on sleep/lid-close without reliably firing
+// 'gattserverdisconnected' at all. This is the fallback for that case: if the tab regains
+// visibility and finds a device we thought was connected no longer is, route it through the
+// same unexpected-disconnect handling (which reloads) rather than leaving stale state behind.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  const gattState = device ? (device.gatt ? device.gatt.connected : 'no gatt') : 'no device';
+  log(`[debug] tab visible again — device.gatt.connected = ${gattState}`);
+  if (device && (!device.gatt || !device.gatt.connected)) {
+    onDisconnected();
+  }
+});
+
+function setConnecting(){
+  $('led').classList.remove('on');
+  $('led').classList.add('connecting');
+  const bold = document.createElement('b');
+  bold.textContent = 'Connecting…';
+  $('statusText').replaceChildren(bold);
+}
+
+function setConnected(isConnected, name){
+  $('led').classList.remove('connecting');
+  $('led').classList.toggle('on', isConnected);
+  // The device name comes from its BLE advertisement — insert it as text only.
+  const bold = document.createElement('b');
+  bold.textContent = isConnected ? (name || 'Waxwing') : 'Not connected';
+  if (isConnected) {
+    $('statusText').replaceChildren(bold, document.createTextNode(' connected'));
+  } else {
+    $('statusText').replaceChildren(bold);
+  }
+  $('connectBtn').disabled = isConnected;
+  $('disconnectBtn').disabled = !isConnected;
+  // Controls stay enabled whether or not a device is connected — same as on page load —
+  // so settings can still be browsed/prepared offline. sendCommand() already no-ops
+  // safely when there's no txChar, so nothing gets sent until a device is live.
+}
+
+// ---- RPM measurement safety lock ----
+// RPM 33/45/78 (fn 26/27/28) are one-shot measurements: turning one on should lock every
+// other control (so nothing else changes mid-measurement) and arm a safety timeout, since
+// the reading normally completes in 5s or less but shouldn't be able to hang forever.
+const RPM_FNS = [26, 27, 28];
+const RPM_NAMES = { 26: 'RPM 33', 27: 'RPM 45', 28: 'RPM 78' };
+const RPM_NOMINAL = { 26: 33.33333, 27: 45, 28: 78.26 }; // reference speeds for % error
+const RPM_SAFETY_TIMEOUT_MS = 10000;
+let activeRpmFn = null;
+let rpmSafetyTimer = null;
+
+// One readout per RPM control, inserted directly under its row. Hidden until that RPM
+// test has been toggled on at least once, then stays visible from then on (even after
+// the test auto-turns-off), showing whatever the last captured reading was.
+RPM_FNS.forEach(fn => {
+  const row = $('row' + fn);
+  if (!row) return;
+  const readout = document.createElement('div');
+  readout.id = 'rpmReadout' + fn;
+  readout.style.display = 'none';
+  readout.innerHTML =
+    `<div class="infoline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Measured RPM <b id="measRpm${fn}">--</b></div>` +
+    `<div class="infoline">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Total Error <b id="rpmError${fn}">--</b></div>`;
+  row.insertAdjacentElement('afterend', readout);
+});
+
+// Azimuth (fn:29): tracks running-max L/R channel separation while on, same
+// reveal-once-stays-visible pattern as the RPM readouts. Values freeze (stop updating,
+// don't reset) whenever Azimuth is off, mirroring the reference app's persistent
+// azimuthMaxLeft/azimuthMaxRight accumulators.
+let azimuthMaxLeftDb = null;
+let azimuthMaxRightDb = null;
+const AZIMUTH_SAFETY_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+let azimuthSafetyTimer = null;
+{
+  const row29 = $('row29');
+  if (row29) {
+    const readout = document.createElement('div');
+    readout.id = 'azimuthReadout';
+    readout.style.display = 'none';
+    readout.innerHTML =
+      `<div class="infoline az-row"><span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Separation</span><span class="az-cell">Now</span><span class="az-cell">Max</span></div>` +
+      `<div class="infoline az-row"><span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Left</span><span class="az-cell" id="azimuthNowLeft">--</span><span class="az-cell" id="azimuthMaxLeft">--</span></div>` +
+      `<div class="infoline az-row"><span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Right</span><span class="az-cell" id="azimuthNowRight">--</span><span class="az-cell" id="azimuthMaxRight">--</span></div>`;
+    row29.insertAdjacentElement('afterend', readout);
+  }
+}
+
+// A locked control can name sibling controls that should stay usable alongside it —
+// currently just SineGen keeping its own Frequency dropdown live, so it can be swept
+// while the tone is playing instead of only being start/stop.
+const LOCK_EXEMPTIONS = { 32: [31] };
+
+function lockControlsForRpmTest(activeFn){
+  const exempt = LOCK_EXEMPTIONS[activeFn] || [];
+  document.querySelectorAll('select').forEach(el => {
+    const fn = parseInt(el.id.slice(1), 10);
+    if (fn !== activeFn && !exempt.includes(fn)) el.disabled = true;
+  });
+  ['saveBtn', 'loadBtn', 'loadDefaultBtn'].forEach(id => { const el = $(id); if (el) el.disabled = true; });
+}
+
+function unlockControlsAfterRpmTest(){
+  document.querySelectorAll('select').forEach(el => { el.disabled = false; });
+  ['saveBtn', 'loadBtn', 'loadDefaultBtn'].forEach(id => { const el = $(id); if (el) el.disabled = false; });
+}
+
+async function sendCommand(fn, value, extra = 0){
+  if (fn === 29) {
+    if (value === 1) {
+      azimuthRevealed = true;
+      lockControlsForRpmTest(29);
+
+      // "Clear variables when Azimuth is turned on" — fresh test, fresh readings, rather
+      // than continuing to accumulate against whatever a previous run left behind.
+      azimuthMaxLeftDb = null;
+      azimuthMaxRightDb = null;
+      ['azimuthNowLeft', 'azimuthNowRight', 'azimuthMaxLeft', 'azimuthMaxRight'].forEach(id => {
+        const el = $(id);
+        if (el) el.textContent = '--';
+      });
+      applyVisibility();
+
+      // Disabled for now, per request — leaving the code in place rather than deleting it,
+      // so it's easy to switch back on later.
+      // log('Azimuth started — 5 minute safety timeout armed.');
+      // clearTimeout(azimuthSafetyTimer);
+      // azimuthSafetyTimer = setTimeout(() => {
+      //   log('Azimuth timed out after 5 minutes — forcing off.');
+      //   const el = $('s29');
+      //   if (el) el.value = 0;
+      //   sendCommand(29, 0);
+      // }, AZIMUTH_SAFETY_TIMEOUT_MS);
+    } else if (value === 0) {
+      clearTimeout(azimuthSafetyTimer);
+      azimuthSafetyTimer = null;
+      unlockControlsAfterRpmTest();
+    }
+  }
+
+  if (fn === 32) {
+    if (value === 1) {
+      lockControlsForRpmTest(32);
+    } else if (value === 0) {
+      unlockControlsAfterRpmTest();
+    }
+  }
+
+  // "If the Test Suite is turned off, turn off all the RPMs, Azimuth, and SineGen" —
+  // actually commands each one off (not just hiding their rows), so nothing keeps running
+  // on the device in the background once Test is switched off.
+  if (fn === 24 && value === 0) {
+    [26, 27, 28, 29, 32].forEach(subFn => {
+      const el = $('s' + subFn);
+      if (el && parseInt(el.value, 10) === 1) {
+        el.value = 0;
+        sendCommand(subFn, 0);
+      }
+    });
+  }
+
+  if (RPM_FNS.includes(fn)) {
+    if (value === 1) {
+      activeRpmFn = fn;
+      lockControlsForRpmTest(fn);
+      rpmRevealed[fn] = true;
+      applyVisibility();
+      log(`${RPM_NAMES[fn]} measurement started — other controls locked (10s safety timeout).`);
+      clearTimeout(rpmSafetyTimer);
+      rpmSafetyTimer = setTimeout(() => {
+        log(`${RPM_NAMES[fn]} measurement timed out after 10s with no reading — forcing off.`);
+        const el = $('s' + fn);
+        if (el) el.value = 0;
+        sendCommand(fn, 0);
+      }, RPM_SAFETY_TIMEOUT_MS);
+    } else if (value === 0 && fn === activeRpmFn) {
+      activeRpmFn = null;
+      clearTimeout(rpmSafetyTimer);
+      rpmSafetyTimer = null;
+      unlockControlsAfterRpmTest();
+    }
+  }
+
+  // Safety: if Bypass is on and any live audio-path control (fn 0–19) changes, take the
+  // unit out of Bypass first — otherwise the change wouldn't actually be audible/applied.
+  if (fn >= 0 && fn <= 19) {
+    const bypassEl = $('s21');
+    if (bypassEl && parseInt(bypassEl.value, 10) === 1) {
+      bypassEl.value = 0;
+      log(`Bypass disabled automatically — fn=${fn} changed while bypassed.`);
+      sendCommand(21, 0);
+    }
+  }
+
+  pendingWrites[fn] = { value, expires: Date.now() + PENDING_TIMEOUT_MS };
+  writeQueue = writeQueue.then(async () => {
+    if (!txChar) return;
+    const waitMs = Math.max(0, 100 - (Date.now() - lastTxWriteAt));
+    if (waitMs > 0) await delay(waitMs);
+    const bytes = new Uint8Array([fn & 0xFF, value & 0xFF, extra & 0xFF]);
+    try{
+      lastTxWriteAt = Date.now();
+      await txChar.writeValueWithResponse(bytes);
+      log(`TX fn=${fn} val=${value} (0x${[...bytes].map(b=>b.toString(16).padStart(2,'0')).join('')})`);
+    } catch(e){
+      log(`Write failed for fn=${fn}: ${e.message}`);
+    }
+  });
+  return writeQueue;
+}
+
+let firstPacketLogged = false;
+let lastPacketTime = null; // used to report "time since last packet" on an unexpected disconnect
+
+// Compares major.minor pairs properly (not as a decimal — a minor version of 10+ would
+// break naive "1.10" < "1.4" string/number comparisons).
+function versionAtLeast(major, minor, reqMajor, reqMinor){
+  return (major > reqMajor) || (major === reqMajor && minor >= reqMinor);
+}
+const MIN_MAIN_FW = { major: 1, minor: 4 };
+const MIN_BLE_FW = { major: 1, minor: 7 };
+
+function onNotify(event){
+  const dv = event.target.value;
+  const b = [];
+  for (let i = 0; i < dv.byteLength; i++) b.push(dv.getUint8(i));
+  if (b.length < 100) return;
+  lastPacketTime = Date.now();
+  if (!firstPacketLogged) {
+    const half = Math.ceil(b.length / 2);
+    const firstHalf = b.slice(0, half).join(',');
+    const secondHalf = b.slice(half).join(',');
+    log(`[debug] initial RX settings stream:<br>[${firstHalf},<br>${secondHalf}]`);
+    firstPacketLogged = true;
+
+    // Safety: if the unit connects with Test Suite, Azimuth, or SineGen already on (left
+    // running from a previous session), force them off right away rather than silently
+    // inheriting that state — these modes should only ever be entered deliberately, never
+    // picked up automatically just because of how the unit happened to be left running.
+    const CONNECT_SAFETY_OFF = { 24: 'Test Suite', 29: 'Azimuth', 32: 'SineGen' };
+    Object.entries(CONNECT_SAFETY_OFF).forEach(([fnStr, label]) => {
+      const fn = parseInt(fnStr, 10);
+      if (b[fn] === 1) {
+        log(`${label} was on when connecting — turning it off.`);
+        b[fn] = 0; // so applyPacket() below never displays it as on, not even momentarily
+        sendCommand(fn, 0);
+      }
+    });
+
+    // Once we actually have the device's real reported state, check firmware versions.
+    const mainMajor = b[71], mainMinor = b[70];
+    const bleMajor = b[97], bleMinor = b[96];
+    const mainOk = versionAtLeast(mainMajor, mainMinor, MIN_MAIN_FW.major, MIN_MAIN_FW.minor);
+    const bleOk = versionAtLeast(bleMajor, bleMinor, MIN_BLE_FW.major, MIN_BLE_FW.minor);
+    log(`Firmware check — Main FW ${mainMajor}.${mainMinor} (need ${MIN_MAIN_FW.major}.${MIN_MAIN_FW.minor}+), Bluetooth FW ${bleMajor}.${bleMinor} (need ${MIN_BLE_FW.major}.${MIN_BLE_FW.minor}+).`);
+    if (!mainOk || !bleOk) {
+      void showPageAlert(
+        "Just a heads up — your Waxwing's firmware looks a little behind. " +
+        "For the best experience, it's worth updating when you get a chance: " +
+        "disconnect here, open the Waxwing app, and tap the settings gear to check for an update."
+      );
+    }
+  }
+  applyPacket(b);
+}
+
+let lastGradeScore = null; // used to log only when the Grade actually changes, not every packet
+let lastLogTotalSeconds = 0; // raw seconds behind the Log Time display, needed to encode slot 60/61 on Save
+
+function formatLogTime(totalSeconds){
+  const h = Math.floor(totalSeconds / 3600);
+  const m = Math.floor((totalSeconds % 3600) / 60);
+  const s = totalSeconds % 60;
+  return `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+}
+
+function applyPacket(b){
+  SCHEMA.forEach(meta => {
+    // Almost every control's RX read position is the same byte as its TX fn number — but
+    // that's a convention, not a rule the protocol actually enforces. A control can specify
+    // rxIndex to read from a different byte than the one it writes to (see fn:100 BLE TX
+    // Power, whose live value is reported at byte 90 despite writing via fn:100).
+    const rxIndex = meta.rxIndex !== undefined ? meta.rxIndex : meta.fn;
+    const value = b[rxIndex];
+    const el = $('s' + meta.fn);
+    if (!el) return;
+
+    const pend = pendingWrites[meta.fn];
+    if (pend) {
+      if (Date.now() > pend.expires) {
+        delete pendingWrites[meta.fn]; // gave up waiting; trust the device from here on
+      } else if (value !== pend.value) {
+        return; // packet hasn't caught up to our last write yet — keep the optimistic UI as-is
+      } else {
+        delete pendingWrites[meta.fn]; // confirmed
+      }
+    }
+
+    if (el === document.activeElement) return; // don't yank the control out from under an active edit
+
+    if (meta.kind === 'select') {
+      if (value < meta.options.length) {
+        el.value = value;
+      } else {
+        let fallback = el.querySelector('option[data-fallback]');
+        if (!fallback) {
+          fallback = document.createElement('option');
+          fallback.dataset.fallback = '1';
+          el.appendChild(fallback);
+        }
+        fallback.value = value;
+        fallback.textContent = `(${value})`;
+        el.value = value;
+      }
+    }
+  });
+
+  applyVisibility();
+  saveStateToStorage();
+  setMeter('adcL', pair(b[39], b[40])); setMeter('adcR', pair(b[41], b[42]));
+  setMeter('dacL', pair(b[43], b[44])); setMeter('dacR', pair(b[45], b[46]));
+  setMeter('adcLp', pair(b[47], b[48])); setMeter('adcRp', pair(b[49], b[50]));
+  setMeter('dacLp', pair(b[51], b[52])); setMeter('dacRp', pair(b[53], b[54]));
+  
+  $('adcClips').textContent = b[55]; $('dacClips').textContent = b[56];
+  $('stereoDetect').textContent = b[57] ? 'Detected' : '—';
+
+  // Azimuth: while on, track both the current (Now) and running-max (Max) channel
+  // separation. Now reflects whichever direction is presently dominant — only one side
+  // can be "now" at a time, the other shows -- until it becomes dominant. Max mirrors the
+  // reference app's getAzimuth()/getAzimuthMax(): when left is louder than right, that gap
+  // updates the Right max (and vice versa); Max only ever grows and simply stops updating
+  // (freezes) the moment Azimuth is turned off — it does not reset on its own.
+  const azimuthToggle = $('s29');
+  if (azimuthToggle && parseInt(azimuthToggle.value, 10) === 1) {
+    const azL = pair(b[43], b[44]);
+    const azR = pair(b[45], b[46]);
+    const azD = azL > azR ? azL - azR : azR - azL;
+    const nowLeftEl = $('azimuthNowLeft'), nowRightEl = $('azimuthNowRight');
+    if (azL > azR) {
+      if (azimuthMaxRightDb === null || azD > azimuthMaxRightDb) azimuthMaxRightDb = azD;
+      if (nowRightEl) nowRightEl.textContent = azD.toFixed(1) + 'dB';
+      if (nowLeftEl) nowLeftEl.textContent = '--';
+    } else {
+      if (azimuthMaxLeftDb === null || azD > azimuthMaxLeftDb) azimuthMaxLeftDb = azD;
+      if (nowLeftEl) nowLeftEl.textContent = azD.toFixed(1) + 'dB';
+      if (nowRightEl) nowRightEl.textContent = '--';
+    }
+    const leftEl = $('azimuthMaxLeft'), rightEl = $('azimuthMaxRight');
+    if (leftEl) leftEl.textContent = azimuthMaxLeftDb === null ? '--' : azimuthMaxLeftDb.toFixed(1) + 'dB';
+    if (rightEl) rightEl.textContent = azimuthMaxRightDb === null ? '--' : azimuthMaxRightDb.toFixed(1) + 'dB';
+  }
+
+  // Whichever RPM test is currently on: once the device reports a real reading (data[59]
+  // != 255, its "no reading yet" sentinel), grab it, write it to that RPM's own frozen
+  // readout (which then stops updating — no further writes happen once the test is off),
+  // and turn the test back off. The data[58]==0 && data[59]==0 guard skips the very first
+  // packet after starting the test, which can momentarily read as an all-zero false
+  // positive before the real measurement lands.
+  if (b[59] !== 255 && !(b[58] === 0 && b[59] === 0)) {
+    for (const fn of RPM_FNS) {
+      const el = $('s' + fn);
+      if (el && parseInt(el.value, 10) === 1) {
+        const reading = pair(b[58], b[59]);
+        log(`${RPM_NAMES[fn]} reading: ${reading.toFixed(2)} RPM — turning off.`);
+        const readoutEl = $('measRpm' + fn);
+        if (readoutEl) readoutEl.textContent = reading.toFixed(2);
+
+        const errorEl = $('rpmError' + fn);
+        if (errorEl) {
+          const nominal = RPM_NOMINAL[fn];
+          const errorPct = (nominal && isFinite(reading)) ? ((reading - nominal) / nominal) * 100 : null;
+          errorEl.textContent = (errorPct !== null && isFinite(errorPct)) ? errorPct.toFixed(2) + '%' : '--';
+        }
+
+        el.value = 0;
+        sendCommand(fn, 0);
+        break; // only one RPM test should be active at a time
+      }
+    }
+  }
+
+  if (b[10] === 1) { // Grade measurement is on — device readings here are meaningful
+    const gradeText = GRADES[b[63]];
+    const gradeTotalSeconds = b[64] + b[65] * 256;
+    const gradeM = Math.floor(gradeTotalSeconds / 60);
+    const gradeS = gradeTotalSeconds % 60;
+    const gradeTimeStr = `${gradeM}:${String(gradeS).padStart(2, '0')}`;
+    if (gradeText !== lastGradeScore) {
+      const dacL = pair(b[43], b[44]);
+      const dacR = pair(b[45], b[46]);
+      const avgDacDb = -1 * ((dacL + dacR) / 2); // negated to match the sign shown on the DAC meters
+      log(`Grade changed to ${gradeText.trim()} at ${gradeTimeStr} — avg DAC level ${avgDacDb.toFixed(2)} dB`);
+      lastGradeScore = gradeText;
+    }
+    $('gradeScore').textContent = gradeText;
+    $('gradeTime').textContent = gradeTimeStr;
+  } // else: Grade is off — leave Grade Score/Time showing their last live reading
+
+  // fn:20 "Log" — same pendingWrites/activeElement protection as every other live control,
+  // just decoded from one bit-packed byte instead of a plain index.
+  {
+    const pend = pendingWrites[20];
+    let skip = false;
+    if (pend) {
+      if (Date.now() > pend.expires) delete pendingWrites[20];
+      else if (b[20] !== pend.value) skip = true;
+      else delete pendingWrites[20];
+    }
+    const logEl_ = $('sLog'), threshEl = $('sLogThreshold');
+    if (!skip && logEl_ !== document.activeElement && threshEl !== document.activeElement) {
+      logEl_.value = b[20] & 1;
+      threshEl.value = (b[20] >> 1) & 0xF;
+    }
+  }
+  // Log Time: a separate 4-byte little-endian counter (bytes 66-69), 10ms per unit.
+  const logTicks = b[66] + b[67] * 256 + b[68] * 65536 + b[69] * 16777216;
+  const logTotalSeconds = Math.floor(logTicks / 100);
+  lastLogTotalSeconds = logTotalSeconds;
+  $('logTime').textContent = formatLogTime(logTotalSeconds);
+
+  $('serial').textContent = '#' + (b[94] + b[95] * 256);
+  $('mainFw').textContent = `${b[71]}.${b[70]}`;
+  $('bootFw').textContent = b[73]; $('fwSlot').textContent = b[72];
+  $('bleFw').textContent = `${b[97]}.${b[96]}`; $('bleBank').textContent = b[98];
+  // SUM8 checksum: sum of bytes 0-84 inclusive, masked to 8 bits, compared against the
+  // device's own reported checksum at byte 99. Matches the RX Stream spec's own note on
+  // fn:99 ("8bit SUM of 0-84") and the reference Dart implementation.
+  let simpleCRC = 0;
+  for (let i = 0; i <= 84; i++) simpleCRC += b[i];
+  const checksumOk = b[99] === (simpleCRC & 0xFF);
+  $('checksum').textContent = checksumOk ? 'PASS' : 'FAIL';
+}
+
+function setMeter(key, value){
+  const pct = Math.max(0, Math.min(100, 100 - value));
+  $('bar-' + key).style.width = pct + '%';
+  $('num-' + key).textContent = (-1 * value).toFixed(2);
+}
+
+// ---- fileSlot Import & Export Functionality ----
+$('saveBtn').addEventListener('click', exportFileSlot);
+$('loadBtn').addEventListener('click', loadFileSlot);
+
+$('clearClipsBtn').addEventListener('click', () => {
+  sendCommand(22, 1); // fn:22 "Levels" — clears the ADC/DAC clip counters on the device
+});
+
+$('loadDefaultBtn').addEventListener('click', async () => {
+  const confirmed = await showPageConfirm('Load default option values? This will overwrite your current settings and clear User Notes.');
+  if (!confirmed) { log('Load Default cancelled.'); return; }
+
+  const notesEl = $('userNotes');
+  if (notesEl) notesEl.value = '';
+
+  log('Loading default option values…');
+  try {
+    const { sentCount, skippedCount } = await pushSlotToDevice(DEFAULT_FILESLOT);
+
+    // BLE TX Power (fn:100) isn't part of the fileslot array, so pushSlotToDevice above never
+    // touches it — reset it to its own default (100% Power) explicitly here.
+    const bleTxEl = $('s100');
+    let bleTxChanged = 0;
+    if (bleTxEl && parseInt(bleTxEl.value, 10) !== 2) {
+      bleTxEl.value = 2;
+      await sendCommand(100, 2);
+      bleTxChanged = 1;
+    }
+
+    log(`Defaults loaded — ${sentCount + bleTxChanged} changed, ${skippedCount + (1 - bleTxChanged)} already matched.`);
+  const hintEl = $('loadedFileHint');
+  if (hintEl) hintEl.textContent = `Loaded: DEFAULT — ${new Date().toLocaleTimeString()}`;
+  } catch (err) {
+    log(`Load Default failed: ${err.name} — ${err.message}`);
+  }
+});
+
+let lastSavedBaseName = 'waxwing'; // remembered in-session so repeat saves suggest the same name
+
+// Selecting a preset updates the suggested Save name to match, same convenience the old
+// Filename box gave, just feeding the in-memory suggestion instead of a visible field.
+const presetEl = $('s23');
+if (presetEl) {
+  presetEl.addEventListener('change', () => {
+    lastSavedBaseName = presetEl.options[presetEl.selectedIndex].textContent.replace(' *', '');
+  });
+}
+
+// Builds the file content (fileslot array + CRLF + app-settings JSON) from current live
+// state — shared by both the native-picker Save path and the classic-download fallback,
+// so they can never drift out of sync with each other.
+function buildFileContent(rawName){
+  const slot = new Array(63).fill(0);
+  // fn:20 "Log" is bit-packed (bit0 on/off, bits1-4 threshold) — same encoding used live,
+  // read straight from the two controls instead of a fixed placeholder.
+  slot[20] = (parseInt($('sLog').value, 10) & 1) | ((parseInt($('sLogThreshold').value, 10) & 0xF) << 1);
+  for (let i = 33; i <= 58; i++) slot[i] = 1;
+
+  for (const [slotIdx, fn] of Object.entries(FILESLOT_INDEX_MAP)) {
+    const el = $('s' + fn);
+    if (el) slot[slotIdx] = parseInt(el.value, 10) || 0;
+  }
+
+  // Always save Grade (fn10), Bypass (fn21), and Test (fn24) as off, regardless of their
+  // current live state — a loaded file should never come back with these already engaged.
+  slot[10] = 0;
+  slot[21] = 0;
+  slot[24] = 0;
+
+  // Slots 60/61 record the accumulated Log Time as a snapshot, in the file format's own
+  // units (12 minutes = 0.2 hours per count, LSB/MSB pair) — not the live 10ms-tick byte
+  // layout used on the wire. This is a read-only snapshot; there's no live command to
+  // write accumulated hours back to the device, so Load only displays it (see below).
+  const logHourUnits = Math.min(65535, Math.round(lastLogTotalSeconds / 720));
+  slot[60] = logHourUnits & 0xFF;
+  slot[61] = (logHourUnits >> 8) & 0xFF;
+
+  slot[59] = `"${rawName}"`;
+  const outputString = `[${slot.join(',')}]`;
+
+  // Everything after the bracketed fileSlot array is a second section, separated by a
+  // CRLF, holding app-level settings that don't belong in the fileSlot format itself.
+  // It's plain JSON so it can grow — right now it's just User Notes, but this is where
+  // future non-fileSlot settings will live too, as additional keys alongside "usernotes".
+  const notesEl = $('userNotes');
+  const notesText = notesEl ? notesEl.value : '';
+  // BLE TX Power isn't part of the fileslot array — it's saved as its own JSON key here.
+  const bleTxEl = $('s100');
+  const bleTxPower = bleTxEl ? parseInt(bleTxEl.value, 10) : undefined;
+  const appSettings = { usernotes: notesText, bletxpower: bleTxPower };
+  return outputString + '\r\n' + JSON.stringify(appSettings);
+}
+
+async function exportFileSlot() {
+  const suggestedBase = lastSavedBaseName.replace(/[\s/\\:*?"<>|]/g, '_');
+  const suggestedName = `${suggestedBase}.txt`;
+
+  if (!window.showSaveFilePicker) {
+    // Classic fallback (Safari, or any browser without the File System Access API): no
+    // native dialog means no built-in naming UI either, so ask directly instead of silently
+    // reusing whatever name was last used.
+    const typedName = await showPagePrompt('Save as:', lastSavedBaseName);
+    if (typedName === null) { log('Save cancelled.'); return; }
+    const rawName = typedName.trim() || lastSavedBaseName;
+    lastSavedBaseName = rawName;
+    const safeBase = rawName.replace(/[\s/\\:*?"<>|]/g, '_');
+    const downloadName = `${safeBase}.txt`;
+    const fileContent = buildFileContent(rawName);
+    const blob = new Blob([fileContent], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = downloadName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    log(`Saved configuration as ${downloadName} (browser download — this browser doesn't support the native Save dialog).`);
+    const savedHintEl = $('savedFileHint');
+    if (savedHintEl) savedHintEl.textContent = `Saved: ${downloadName} — ${new Date().toLocaleTimeString()}`;
+    return;
+  }
+
+  let handle;
+  try {
+    // showSaveFilePicker has to be the very first thing that happens after the click — it
+    // needs a live "user gesture," which has a short expiry. No modal prompt, no other blocking
+    // step beforehand: the native Save dialog's own filename field is the naming UI, and
+    // gives the OS-level overwrite confirmation for free too.
+    handle = await window.showSaveFilePicker({
+      suggestedName,
+      id: 'waxwing-settings',
+      startIn: 'documents', // only used the very first time, before anything's been remembered yet
+      types: [{ description: 'Waxwing settings file', accept: { 'text/plain': ['.txt'] } }]
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      log('Save cancelled.');
+    } else {
+      log(`Save failed: ${err.name} — ${err.message}`);
+    }
+    return;
+  }
+
+  // Derive the internal label (slot 59) from whatever name was actually chosen in the dialog.
+  let rawName = handle.name.replace(/\.txt$/i, '').replace(/_waxwing$/i, '').replace(/_/g, ' ').trim();
+  if (!rawName) rawName = lastSavedBaseName;
+  lastSavedBaseName = rawName;
+
+  const fileContent = buildFileContent(rawName);
+
+  try {
+    const writable = await handle.createWritable();
+    await writable.write(fileContent);
+    await writable.close();
+    log(`Saved configuration to ${handle.name}`);
+    const savedHintEl = $('savedFileHint');
+    if (savedHintEl) savedHintEl.textContent = `Saved: ${handle.name} — ${new Date().toLocaleTimeString()}`;
+  } catch (err) {
+    log(`Save failed: ${err.name} — ${err.message}`);
+  }
+}
+
+// Diffs `slot` (a 63-entry fileSlot-format array) against the current UI, sends only the
+// values that actually changed (throttled 100ms apart so the device isn't flooded), and
+// persists the result. Shared by both Load File and Load Default.
+async function pushSlotToDevice(slot, { updateSavedName = false } = {}) {
+  if (updateSavedName && slot[59] !== undefined) {
+    lastSavedBaseName = String(slot[59]).replace(/^"|"$/g, '');
+  }
+
+  let sentCount = 0, skippedCount = 0;
+
+  // fn:20 "Log" doesn't fit the generic single-value FILESLOT_INDEX_MAP loop below (it's
+  // bit-packed across two controls), so it's decoded and pushed by hand here first.
+  let logIsOn = false;
+  if (slot[20] !== undefined) {
+    const packed = parseInt(slot[20], 10) || 0;
+    const onOff = packed & 1;
+    const threshold = (packed >> 1) & 0xF;
+    logIsOn = onOff === 1;
+    const sLogEl = $('sLog'), sThreshEl = $('sLogThreshold');
+    const currentOnOff = sLogEl ? parseInt(sLogEl.value, 10) : NaN;
+    const currentThreshold = sThreshEl ? parseInt(sThreshEl.value, 10) : NaN;
+    if (currentOnOff === onOff && currentThreshold === threshold) {
+      skippedCount++;
+    } else {
+      await sendCommand(20, packed);
+      if (sLogEl) sLogEl.value = onOff;
+      if (sThreshEl) sThreshEl.value = threshold;
+      sentCount++;
+      await delay(100);
+    }
+  }
+
+  // Slots 60/61 record accumulated Log Time as a 16-bit value (12-minute units). When the
+  // loaded file has Log on, that recorded time gets sent to the device via fn:94, using
+  // both value bytes in the TX packet: [94, LSB, MSB].
+  if (logIsOn && (slot[60] !== undefined || slot[61] !== undefined)) {
+    const hourUnitsLsb = parseInt(slot[60], 10) || 0;
+    const hourUnitsMsb = parseInt(slot[61], 10) || 0;
+    const hourUnits = hourUnitsLsb + hourUnitsMsb * 256;
+    const recordedHours = (hourUnits * 0.2).toFixed(1);
+    log(`Sending recorded Log time (${recordedHours}h) to the device via fn:94.`);
+    await sendCommand(94, hourUnitsLsb, hourUnitsMsb);
+    sentCount++;
+    await delay(100);
+  }
+
+  for (const [slotIdx, fn] of Object.entries(FILESLOT_INDEX_MAP)) {
+    const targetValue = slot[slotIdx];
+    if (targetValue === undefined) continue;
+
+    const fnInt = parseInt(fn, 10);
+    const valInt = parseInt(targetValue, 10);
+    const el = $('s' + fn);
+    const currentValue = el ? parseInt(el.value, 10) : NaN;
+
+    if (currentValue === valInt) {
+      skippedCount++;
+      continue; // already at this value — don't re-send it
+    }
+
+    await sendCommand(fnInt, valInt);
+    if (el) el.value = valInt;
+    sentCount++;
+    await delay(100); // give the device time to process each write before the next one
+  }
+
+  applyVisibility();
+  saveStateToStorage();
+  return { sentCount, skippedCount };
+}
+
+// Hidden Load File mode: converts a phone-app backup file (one big JSON array of fileslot
+// arrays) into individual Save File-formatted files, one per fileslot — matching exactly
+// what a normal Save File click produces. Never touches the device, never loads settings
+// into the app itself; this is purely a file-format conversion utility.
+async function importBackupFile(fullText, sourceFileName) {
+  let backupSlots;
+  try {
+    backupSlots = JSON.parse(fullText);
+    if (!Array.isArray(backupSlots) || !backupSlots.every(s => Array.isArray(s))) {
+      throw new Error('File does not contain an array of fileslot arrays.');
+    }
+  } catch (err) {
+    log(`Import failed: could not parse ${sourceFileName} — ${err.message}`);
+    return;
+  }
+
+  const usesNativePicker = !!window.showSaveFilePicker;
+
+  log(`Detected a backup file (${sourceFileName}) with ${backupSlots.length} fileslot(s) — starting import.`);
+
+  // First pass: convert every slot up front, so every save path below works from the same
+  // ready-made list and the omitted count is known before any dialog is shown.
+  const entries = [];
+  let omittedCount = 0;
+  for (const slot of backupSlots) {
+    const rawName = String(slot[59] ?? '').replace(/^"|"$/g, '').trim();
+
+    if (rawName === '----') {
+      omittedCount++;
+      continue;
+    }
+
+    // Rebuild in exactly the same shape exportFileSlot() itself produces: the array with
+    // its name re-quoted the same manual way, plus the same {"usernotes":""} second section.
+    const outSlot = slot.slice();
+    outSlot[59] = `"${rawName}"`;
+    const outputString = `[${outSlot.join(',')}]`;
+    const fileContent = outputString + '\r\n' + JSON.stringify({ usernotes: '' });
+
+    const safeName = rawName.replace(/[\s/\\:*?"<>|]/g, '_') || 'Untitled';
+    entries.push({ suggestedName: `${safeName}.txt`, fileContent });
+  }
+
+  if (!entries.length) {
+    const emptySummary = `Import complete: 0 file(s) created, ${omittedCount} omitted (named "----").`;
+    log(emptySummary);
+    await showPageAlert(emptySummary);
+    return;
+  }
+
+  // Share-sheet path (iOS Safari and friends). Safari's per-download "Do you want to
+  // download?" prompt is browser chrome that no page can suppress, so on the old fallback
+  // every file cost two confirmations: our in-page Save tap (needed as the user gesture)
+  // plus Safari's own prompt. Handing the whole batch to the system share sheet instead
+  // collapses everything into ONE tap total — from the sheet, "Save to Files" writes all
+  // the files into whatever folder is picked, with no download prompts at all.
+  if (!usesNativePicker && navigator.share && navigator.canShare) {
+    const shareFiles = entries.map(e =>
+      new File([e.fileContent], e.suggestedName, { type: 'text/plain' }));
+    if (navigator.canShare({ files: shareFiles })) {
+      log(`One tap coming up: the share sheet will offer all ${shareFiles.length} file(s) at once — ` +
+          'choose "Save to Files" there and pick a folder to save the whole batch in one go.');
+      const outcome = await promptShareAll(shareFiles);
+      if (outcome === 'shared') {
+        const summary = `Import complete: ${shareFiles.length} file(s) handed to the share sheet, ${omittedCount} omitted (named "----").`;
+        log(summary);
+        await showPageAlert(summary);
+        return;
+      }
+      if (outcome === 'cancel') {
+        const summary = `Import cancelled: 0 file(s) created, ${omittedCount} omitted.`;
+        log(summary);
+        await showPageAlert(summary);
+        return;
+      }
+      // outcome === 'fallback': the share sheet failed mid-flight (rare, e.g. too many
+      // files for the platform) — drop through to the classic per-file tap loop below
+      // rather than stranding the user.
+      log('Share sheet unavailable for these files — falling back to per-file Save buttons.');
+    }
+  }
+
+  // One-shot folder path (Chrome/Edge): the same dialog economy the share-sheet path gives
+  // Safari. Instead of one Save dialog per file, showDirectoryPicker asks for a destination
+  // folder ONCE (plus the browser's own one-time "let this site save changes?" permission
+  // chip), then every file is written straight into it. Note: files already in that folder
+  // with matching names are overwritten without further prompting — same as answering
+  // "Replace" in a Save dialog, just without being asked each time.
+  if (usesNativePicker && window.showDirectoryPicker) {
+    let dirHandle = null;
+    try {
+      dirHandle = await window.showDirectoryPicker({
+        id: 'waxwing-settings', // same id Save/Load already use — remembers the folder across all of these
+        startIn: 'documents',
+        mode: 'readwrite'
+      });
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        const summary = `Import cancelled: 0 file(s) created, ${omittedCount} omitted.`;
+        log(summary);
+        await showPageAlert(summary);
+        return;
+      }
+      // Anything else (e.g. permission blocked by policy) — fall through to the classic
+      // per-file Save dialogs below rather than stranding the user.
+      log(`Folder picker unavailable (${err.name} — ${err.message}) — falling back to per-file Save dialogs.`);
+    }
+
+    if (dirHandle) {
+      log(`Saving all ${entries.length} file(s) into "${dirHandle.name}" — one folder pick covers the whole batch.`);
+      let written = 0;
+      let failed = 0;
+      for (const entry of entries) {
+        try {
+          const fileHandle = await dirHandle.getFileHandle(entry.suggestedName, { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(entry.fileContent);
+          await writable.close();
+          log(`Imported: ${entry.suggestedName}`);
+          written++;
+        } catch (err) {
+          log(`Failed to write "${entry.suggestedName}": ${err.name} — ${err.message}`);
+          failed++;
+        }
+      }
+      const summary = failed
+        ? `Import finished with problems: ${written} file(s) created in "${dirHandle.name}", ${failed} failed, ${omittedCount} omitted (named "----").`
+        : `Import complete: ${written} file(s) created in "${dirHandle.name}", ${omittedCount} omitted (named "----").`;
+      log(summary);
+      await showPageAlert(summary);
+      return;
+    }
+  }
+
+  if (usesNativePicker) {
+    log('Each fileslot will need its own Save confirmation — the first one, you\'ll want to navigate ' +
+        'to wherever you want these files to land; every one after that will default to that same folder.');
+  } else {
+    log('This browser doesn\'t support the native Save dialog, so you\'ll be shown a Save button ' +
+        'for each file — tapping it downloads that file directly. Tapping each one yourself is what ' +
+        'keeps every download from being superseded by the next one.');
+  }
+
+  let importedCount = 0;
+  let cancelled = false;
+  const pendingRevokes = []; // revoked together after the whole loop finishes, not per-iteration
+
+  for (const entry of entries) {
+    const { suggestedName, fileContent } = entry;
+
+    if (!usesNativePicker) {
+      // Classic fallback: each file gets an in-page prompt whose Save button is a real
+      // <a download> link the user taps directly. Two things about this matter for Safari:
+      // (1) the tap itself IS the download — a genuine user gesture, not a programmatic
+      // a.click() fired after a native confirmation (whose OK button is browser chrome, not a
+      // page gesture, so those clicks carried no user activation); and (2) because we
+      // await the tap, the JS thread is idle between files, so Safari can fully commit
+      // each download before the next is even offered. The old confirmation loop kept the
+      // thread blocked in modals, and Safari let each pending programmatic download be
+      // superseded by the next — which is why only the final file ever landed.
+      const choice = await promptSaveViaTap(suggestedName, fileContent, importedCount + 1, entries.length, pendingRevokes);
+      if (choice === 'cancel') {
+        log('Import cancelled partway through.');
+        cancelled = true;
+        break;
+      }
+      log(`Imported: ${suggestedName}`);
+      importedCount++;
+      // One extra breath of idle time so the download fully hands off before the next
+      // prompt appears — cheap insurance on slower devices.
+      await new Promise(r => setTimeout(r, 150));
+      continue;
+    }
+
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName,
+        id: 'waxwing-settings', // same id Save/Load already use — remembers the folder across all of these
+        startIn: 'documents',
+        types: [{ description: 'Waxwing settings file', accept: { 'text/plain': ['.txt'] } }]
+      });
+      const writable = await handle.createWritable();
+      await writable.write(fileContent);
+      await writable.close();
+      log(`Imported: ${handle.name}`);
+      importedCount++;
+    } catch (err) {
+      if (err.name === 'AbortError') {
+        log('Import cancelled partway through.');
+        cancelled = true;
+        break;
+      }
+      log(`Failed to write "${suggestedName}": ${err.name} — ${err.message}`);
+    }
+  }
+
+  // All downloads have had their full delay by now — safe to release the blob URLs, done
+  // together rather than racing each one against whatever download came right after it.
+  if (pendingRevokes.length) {
+    setTimeout(() => pendingRevokes.forEach(url => URL.revokeObjectURL(url)), 3000);
+  }
+
+  const summary = cancelled
+    ? `Import stopped early: ${importedCount} file(s) created, ${omittedCount} omitted, before cancelling.`
+    : `Import complete: ${importedCount} file(s) created, ${omittedCount} omitted (named "----").`;
+  log(summary);
+  await showPageAlert(summary);
+}
+
+// Shows a single overlay whose one button hands ALL the converted files to the system
+// share sheet at once (navigator.share with a files payload). navigator.share must be
+// called from inside a user gesture, which is exactly why the share happens in the tap
+// handler itself rather than up in the import loop. Resolves to:
+//   'shared'   — the share sheet completed (user picked a destination, e.g. Save to Files)
+//   'cancel'   — the user cancelled (either our Cancel button, or dismissing the sheet)
+//   'fallback' — share() failed for a reason other than user cancellation; the caller
+//                should fall back to the per-file tap flow.
+function promptShareAll(shareFiles) {
+  return new Promise(resolve => {
+    const overlay = document.createElement('div');
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;' +
+      'background:rgba(0,0,0,0.65);padding:16px;';
+
+    const panel = document.createElement('div');
+    panel.style.cssText =
+      'background:var(--panel,#211e17);border:1px solid var(--hairline,#3a352a);border-radius:6px;' +
+      'padding:22px;max-width:340px;width:100%;text-align:center;color:var(--ink,#ece5d6);' +
+      'font-family:var(--font-mono,monospace);';
+
+    const title = document.createElement('div');
+    title.textContent = `${shareFiles.length} file(s) ready`;
+    title.style.cssText = 'color:var(--ink-dim,#a89f8c);font-size:12px;margin-bottom:8px;';
+
+    const hint = document.createElement('div');
+    hint.textContent = 'One tap saves them all — choose "Save to Files" in the sheet and pick a folder.';
+    hint.style.cssText = 'font-size:13px;margin-bottom:18px;line-height:1.4;';
+
+    const shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.textContent = `Save all ${shareFiles.length} files`;
+    shareBtn.style.cssText =
+      'display:block;width:100%;padding:12px;margin-bottom:10px;border-radius:5px;border:none;' +
+      'background:var(--copper,#c17a3f);color:var(--chassis,#18160f);font-weight:600;cursor:pointer;' +
+      'font-family:var(--font-display,sans-serif);letter-spacing:0.5px;font-size:14px;';
+    shareBtn.addEventListener('click', async () => {
+      // The share call has to live here, inside the tap, to carry user activation.
+      try {
+        await navigator.share({ files: shareFiles });
+        document.body.removeChild(overlay);
+        resolve('shared');
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          // The user dismissed the share sheet itself — leave our overlay up so they can
+          // try again or cancel the import explicitly. No resolve yet.
+          log('Share sheet dismissed — tap again to retry, or cancel the import.');
+          return;
+        }
+        document.body.removeChild(overlay);
+        resolve('fallback');
+      }
+    });
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'Cancel import';
+    cancelBtn.style.cssText =
+      'display:block;width:100%;padding:10px;border-radius:5px;border:1px solid var(--hairline,#3a352a);' +
+      'background:transparent;color:var(--ink-dim,#a89f8c);font-family:var(--font-mono,monospace);' +
+      'font-size:13px;cursor:pointer;';
+    cancelBtn.addEventListener('click', () => {
+      document.body.removeChild(overlay);
+      resolve('cancel');
+    });
+
+    panel.appendChild(title);
+    panel.appendChild(hint);
+    panel.appendChild(shareBtn);
+    panel.appendChild(cancelBtn);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+  });
+}
+
+// Shows a per-file save prompt whose Save button is a genuine <a download> link pointing
+// at a blob URL of the file's content. Used only on the classic (non-showSaveFilePicker)
+// path of importBackupFile. Returns a Promise resolving to 'saved' once the user has
+// tapped the link (i.e. once the download has actually been initiated by a real user
+// gesture) or 'cancel' if they tap Cancel. The blob URL is pushed onto pendingRevokes so
+// the caller's existing deferred-revoke cleanup covers it.
+function promptSaveViaTap(suggestedName, fileContent, fileNumber, totalFiles, pendingRevokes) {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(new Blob([fileContent], { type: 'text/plain' }));
+    pendingRevokes.push(url);
+
+    const overlay = document.createElement('div');
+    overlay.style.cssText =
+      'position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;' +
+      'background:rgba(0,0,0,0.65);padding:16px;';
+
+    const panel = document.createElement('div');
+    panel.style.cssText =
+      'background:var(--panel,#211e17);border:1px solid var(--hairline,#3a352a);border-radius:6px;' +
+      'padding:22px;max-width:340px;width:100%;text-align:center;color:var(--ink,#ece5d6);' +
+      'font-family:var(--font-mono,monospace);';
+
+    const title = document.createElement('div');
+    title.textContent = `File ${fileNumber} of ${totalFiles}`;
+    title.style.cssText = 'color:var(--ink-dim,#a89f8c);font-size:12px;margin-bottom:8px;';
+
+    const nameLine = document.createElement('div');
+    nameLine.textContent = suggestedName;
+    nameLine.style.cssText = 'font-size:15px;margin-bottom:18px;word-break:break-all;';
+
+    // The Save control is a real anchor — its default navigation IS the download, so it
+    // carries the user's tap as a first-class gesture. Do NOT preventDefault here.
+    const saveLink = document.createElement('a');
+    saveLink.href = url;
+    saveLink.download = suggestedName;
+    saveLink.textContent = 'Save this file';
+    saveLink.style.cssText =
+      'display:block;padding:12px;margin-bottom:10px;border-radius:5px;text-decoration:none;' +
+      'background:var(--copper,#c17a3f);color:var(--chassis,#18160f);font-weight:600;' +
+      'font-family:var(--font-display,sans-serif);letter-spacing:0.5px;';
+    saveLink.addEventListener('click', () => {
+      // The download has been initiated by this very tap; give the browser a moment to
+      // register the navigation before tearing the anchor out of the DOM, then move on.
+      setTimeout(() => {
+        document.body.removeChild(overlay);
+        resolve('saved');
+      }, 50);
+    });
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.textContent = 'Cancel import';
+    cancelBtn.style.cssText =
+      'display:block;width:100%;padding:10px;border-radius:5px;border:1px solid var(--hairline,#3a352a);' +
+      'background:transparent;color:var(--ink-dim,#a89f8c);font-family:var(--font-mono,monospace);' +
+      'font-size:13px;cursor:pointer;';
+    cancelBtn.addEventListener('click', () => {
+      document.body.removeChild(overlay);
+      resolve('cancel');
+    });
+
+    panel.appendChild(title);
+    panel.appendChild(nameLine);
+    panel.appendChild(saveLink);
+    panel.appendChild(cancelBtn);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+  });
+}
+
+// Parses a loaded file's content (bulk-import detection, fileslot array + app-settings
+// JSON) and pushes it to the device. Shared by both the native-picker Load path and the
+// classic file-input fallback, so they can never drift out of sync with each other.
+// file.text() is a comparatively recent addition to the File API — FileReader is the much
+// older, more universally-supported way to get a File's contents as text, so this is used
+// instead specifically because it's more likely to behave consistently on iOS Safari.
+function readFileAsText(file){
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => resolve(e.target.result);
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsText(file);
+  });
+}
+
+async function processLoadedFile(file){
+  try {
+    const fullText = await readFileAsText(file);
+
+    // Hidden bulk-import mode: if the whole file is an array of fileslot arrays (the phone
+    // app's own backup format), handle it entirely separately — convert each one into its
+    // own Save File-formatted file, and stop here. Never touches the device or live app state.
+    const trimmedStart = fullText.trim();
+    if (trimmedStart.startsWith('[[')) {
+      await importBackupFile(fullText, file.name);
+      return;
+    }
+
+    // The array is always written as a single line with no embedded newlines, so the first
+    // newline in the file (if any) reliably marks the boundary before the second section.
+    const newlineIndex = fullText.indexOf('\n');
+    let arrayText = (newlineIndex === -1 ? fullText : fullText.slice(0, newlineIndex)).trim();
+    const secondSectionText = newlineIndex === -1 ? '' : fullText.slice(newlineIndex + 1).trim();
+
+    if (!arrayText.startsWith('[') || !arrayText.endsWith(']')) arrayText = '[' + arrayText + ']';
+
+    const parsedSlot = JSON.parse(arrayText);
+    if (!Array.isArray(parsedSlot) || parsedSlot.length < 60) {
+      throw new Error("Invalid format length inside provided config file.");
+    }
+
+    log(`Loading configuration matrix from file: ${file.name}`);
+    const hintEl = $('loadedFileHint');
+    if (hintEl) hintEl.textContent = `Loaded: ${file.name} — ${new Date().toLocaleTimeString()}`;
+
+    if (secondSectionText) {
+      let usernotes = null;
+      let bleTxPower = null;
+      try {
+        // Current format: a JSON object, e.g. {"usernotes":"...","bletxpower":2} — designed
+        // to grow further, holding app-level settings that aren't part of the fileslot array.
+        const appSettings = JSON.parse(secondSectionText);
+        if (appSettings && typeof appSettings.usernotes === 'string') {
+          usernotes = appSettings.usernotes;
+        }
+        if (appSettings && Number.isInteger(appSettings.bletxpower)) {
+          bleTxPower = appSettings.bletxpower;
+        }
+      } catch (e) {
+        // Not valid JSON — this is a file saved before the JSON format existed, when this
+        // whole section was just the raw notes text. Treat it as such for compatibility.
+        usernotes = secondSectionText;
+      }
+      if (usernotes !== null) {
+        const notesEl = $('userNotes');
+        if (notesEl) notesEl.value = usernotes;
+        log('Loaded User Notes from file.');
+      }
+      if (bleTxPower !== null) {
+        // Not part of `slot`/pushSlotToDevice at all (it's deliberately outside the fileslot
+        // format), so it's pushed to the device directly here, same diff-before-send spirit
+        // as everything else — only send it if it's actually different from the live value.
+        const bleTxEl = $('s100');
+        const currentBleTxPower = bleTxEl ? parseInt(bleTxEl.value, 10) : NaN;
+        if (bleTxEl && currentBleTxPower !== bleTxPower) {
+          bleTxEl.value = bleTxPower;
+          await sendCommand(100, bleTxPower);
+        }
+        log('Loaded BLE TX Power from file.');
+      }
+    }
+
+    const { sentCount, skippedCount } = await pushSlotToDevice(parsedSlot, { updateSavedName: true });
+    log(`File config loaded — ${sentCount} changed, ${skippedCount} already matched.`);
+  } catch (err) {
+    log(`Import breakdown: parsing processing error — ${err.message}`);
+  }
+}
+
+async function loadFileSlot() {
+  if (!window.showOpenFilePicker) {
+    // Classic fallback (Safari, or any browser without the File System Access API): a
+    // plain file input, triggering the system's native file picker (Files app on iOS).
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.txt,text/plain';
+    input.style.display = 'none';
+    document.body.appendChild(input);
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      document.body.removeChild(input);
+      if (!file) { log('Load cancelled.'); return; }
+      await processLoadedFile(file);
+    }, { once: true });
+    input.click();
+    return;
+  }
+
+  let file;
+  try {
+    // Same `id` as exportFileSlot — the browser remembers the last folder used under this
+    // id (across Save and Load alike) and defaults there automatically.
+    const [handle] = await window.showOpenFilePicker({
+      id: 'waxwing-settings',
+      startIn: 'documents', // only used the very first time, before anything's been remembered yet
+      types: [{ description: 'Waxwing settings file', accept: { 'text/plain': ['.txt'] } }],
+      excludeAcceptAllOption: false,
+      multiple: false
+    });
+    file = await handle.getFile();
+  } catch (err) {
+    if (err.name === 'AbortError') { log('Load cancelled.'); return; }
+    log(`Load failed: ${err.name} — ${err.message}`);
+    return;
+  }
+
+  await processLoadedFile(file);
+}
+
+</script>
+</body>
+</html>
